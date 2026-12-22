@@ -236,8 +236,8 @@ fn save_image(store: State<Store>, request: Request) -> Res<i64> {
 }
 
 #[tauri::command]
-fn set_region(window: WebviewWindow, rects: Option<Vec<win::Rect>>) -> Res<()> {
-    win::set_region(window.hwnd().map_err(|e| e.to_string())?, rects.as_deref());
+fn set_region(window: WebviewWindow, rects: Vec<win::Rect>) -> Res<()> {
+    win::set_region(window.hwnd().map_err(|e| e.to_string())?, &rects);
     Ok(())
 }
 

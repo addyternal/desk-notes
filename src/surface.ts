@@ -6,6 +6,7 @@ import { CELL, GAP, snapPosition, snapSize } from './grid'
 import { icons } from './icons'
 import { storeImage } from './images'
 import { refreshGlass, restoreGlass } from './glass'
+import { around, grow, roomFor } from './region'
 import { inputValue, presets } from './reminders'
 import { tidy } from './tidy'
 import { FONT_COLOR_KEYS, fontColor, GLASS, glass, glassKey, typeface, TYPEFACES, when, whenShort } from './themes'
@@ -42,7 +43,13 @@ const nextFrame = () => new Promise<void>((done) => {
 
 // ---- Which parts of the desktop the notes occupy ----
 
+// The surface always has a region, also while notes move. Without one it is a window over
+// the whole screen, which Windows may stop drawing until the region is back.
 let moving = false
+/** The note under the mouse during a drag. */
+let held: Note | null = null
+/** Where gliding notes set off from. */
+let from = new Map<number, Rect>()
 let regionQueued = false
 let lastRegion = ''
 
@@ -51,17 +58,14 @@ function updateRegion() {
   regionQueued = true
   void nextFrame().then(() => {
     regionQueued = false
-    const s = devicePixelRatio
-    const rects = moving
-      ? null
-      : [...notes.values()].map((n) => ({
-          x: Math.floor(n.x - areas.origin[0] - SHADOW * s),
-          y: Math.floor(n.y - areas.origin[1] - SHADOW * s),
-          w: Math.ceil((n.w + SHADOW * 2) * s),
-          h: Math.ceil((n.h + SHADOW * 2) * s),
-        }))
+    const pad = SHADOW * devicePixelRatio
+    const rects = [...notes.values()].map((n) => {
+      const start = from.get(n.id)
+      if (n === held) return roomFor(n.area())
+      return grow(start ? around(start, n.area()) : n.area(), pad)
+    })
     const key = JSON.stringify(rects)
-    if (rects) previewSoon()
+    previewSoon()
     if (key === lastRegion) return
     lastRegion = key
     void invoke('set_region', { rects })
@@ -416,6 +420,12 @@ class Note {
     this.y = Math.round(m.y + snapPosition((this.y - m.y) / s, 0, m.h / s - HANDLE.h) * s)
   }
 
+  /** What it covers, in physical pixels of the surface. */
+  area(): Rect {
+    const s = devicePixelRatio
+    return { x: this.x - areas.origin[0], y: this.y - areas.origin[1], w: this.w * s, h: this.h * s }
+  }
+
   /** Brings size and position onto the grid. */
   align() {
     this.snap('se')
@@ -466,12 +476,14 @@ class Note {
     this.layoutChanged()
   }
 
-  /** Runs a pointer gesture with the whole surface unlocked, so the note is never cut off. */
+  /** Runs a pointer gesture, with room around the note so that it is never cut off. */
   private gesture(e: PointerEvent, move: (dx: number, dy: number) => void, side = '', tap?: () => void) {
     if (e.button !== 0) return
     const target = e.currentTarget as HTMLElement
     const { screenX, screenY, pointerId } = e
     let started = false
+    held = this
+    updateRegion()
     const onMove = (ev: PointerEvent) => {
       const dx = ev.screenX - screenX
       const dy = ev.screenY - screenY
@@ -491,6 +503,8 @@ class Note {
       target.removeEventListener('pointerup', end)
       target.removeEventListener('pointercancel', end)
       moving = false
+      held = null
+      updateRegion()
       desk.classList.remove('grid')
       if (started) {
         this.place()
@@ -721,12 +735,12 @@ let settleTimer = 0
 function settle(change: () => void) {
   clearTimeout(settleTimer)
   moving = true
+  from = new Map([...notes.values()].map((n) => [n.id, n.area()]))
   desk.classList.add('settling', 'grid')
-  updateRegion()
-  // One frame later, so the notes are uncovered before they set off.
-  void nextFrame().then(nextFrame).then(change)
+  change()
   settleTimer = window.setTimeout(() => {
     moving = false
+    from.clear()
     desk.classList.remove('settling', 'grid')
     updateRegion()
   }, 900)

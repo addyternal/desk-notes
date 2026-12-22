@@ -155,19 +155,15 @@ pub fn make_surface(app: &AppHandle, hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !(frame.0 as isize)) | WS_POPUP.0 as isize);
         attach_to_desktop(hwnd);
         let _ = SetWindowSubclass(hwnd, Some(surface_proc), 1, 0);
-        set_region(hwnd, Some(&[]));
+        set_region(hwnd, &[]);
         fit_to_desktop(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 }
 
-/// Limits the surface to `rects`. `None` lifts the limit, for the length of a drag.
-pub fn set_region(hwnd: HWND, rects: Option<&[Rect]>) {
+/// Limits the surface to `rects`.
+pub fn set_region(hwnd: HWND, rects: &[Rect]) {
     unsafe {
-        let Some(rects) = rects else {
-            SetWindowRgn(hwnd, None, true);
-            return;
-        };
         let all = CreateRectRgn(0, 0, 0, 0);
         for r in rects {
             let one = CreateRectRgn(r.x, r.y, r.x + r.w, r.y + r.h);
