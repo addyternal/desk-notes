@@ -3,14 +3,16 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA: &str = "
+/// One entry per schema version. Append only: databases in use have already run the others.
+const MIGRATIONS: [&str; 2] = [
+    "
 CREATE TABLE IF NOT EXISTS notes (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   title      TEXT NOT NULL DEFAULT '',
   doc        TEXT NOT NULL DEFAULT '',  -- editor JSON, the source of truth
   markdown   TEXT NOT NULL DEFAULT '',  -- same content as portable markdown
   text       TEXT NOT NULL DEFAULT '',  -- plain text, for search and snippets
-  bg         TEXT NOT NULL DEFAULT 'lemon',
+  bg         TEXT NOT NULL DEFAULT 'smoke',
   fg         TEXT NOT NULL DEFAULT 'auto',
   x INTEGER, y INTEGER,                 -- physical pixels on the virtual desktop
   w INTEGER NOT NULL DEFAULT 300, h INTEGER NOT NULL DEFAULT 300,
@@ -22,8 +24,13 @@ CREATE TABLE IF NOT EXISTS notes (
 );
 CREATE TABLE IF NOT EXISTS images (id INTEGER PRIMARY KEY AUTOINCREMENT, mime TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 1;
-";
+",
+    "
+ALTER TABLE notes ADD COLUMN font TEXT NOT NULL DEFAULT 'sans';
+ALTER TABLE notes ADD COLUMN remind_at INTEGER;                -- when the reminder is due
+ALTER TABLE notes ADD COLUMN ringing INTEGER NOT NULL DEFAULT 0; -- went off, not dismissed yet
+",
+];
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +46,9 @@ pub struct Note {
     pub h: i64,
     pub z: i64,
     pub updated_at: i64,
+    pub font: String,
+    pub remind_at: Option<i64>,
+    pub ringing: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -50,6 +60,7 @@ pub struct Summary {
     pub bg: String,
     pub open: bool,
     pub updated_at: i64,
+    pub remind_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +76,7 @@ pub struct Content {
 pub struct Layout {
     pub bg: String,
     pub fg: String,
+    pub font: String,
     pub x: i64,
     pub y: i64,
     pub w: i64,
@@ -78,7 +90,7 @@ pub fn now() -> i64 {
 
 pub struct Db(Connection);
 
-const NOTE_COLS: &str = "id,title,doc,bg,fg,x,y,w,h,z,updated_at";
+const NOTE_COLS: &str = "id,title,doc,bg,fg,x,y,w,h,z,updated_at,font,remind_at,ringing";
 
 fn note(r: &Row) -> Result<Note> {
     Ok(Note {
@@ -93,6 +105,9 @@ fn note(r: &Row) -> Result<Note> {
         h: r.get(8)?,
         z: r.get(9)?,
         updated_at: r.get(10)?,
+        font: r.get(11)?,
+        remind_at: r.get(12)?,
+        ringing: r.get(13)?,
     })
 }
 
@@ -102,7 +117,10 @@ impl Db {
         // WAL + FULL: a committed save survives a power cut, not just an app crash.
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "synchronous", "FULL")?;
-        c.execute_batch(SCHEMA)?;
+        let version: usize = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
+            c.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
+        }
         Ok(Self(c))
     }
 
@@ -152,8 +170,8 @@ impl Db {
 
     pub fn save_layout(&self, id: i64, l: &Layout) -> Result<()> {
         self.0.execute(
-            "UPDATE notes SET bg=?2, fg=?3, x=?4, y=?5, w=?6, h=?7, z=?8 WHERE id=?1",
-            params![id, l.bg, l.fg, l.x, l.y, l.w, l.h, l.z],
+            "UPDATE notes SET bg=?2, fg=?3, x=?4, y=?5, w=?6, h=?7, z=?8, font=?9 WHERE id=?1",
+            params![id, l.bg, l.fg, l.x, l.y, l.w, l.h, l.z, l.font],
         )?;
         Ok(())
     }
@@ -182,7 +200,7 @@ impl Db {
         let escaped = query.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         self.0
             .prepare(
-                "SELECT id,title,substr(text,1,200),bg,open,updated_at FROM notes
+                "SELECT id,title,substr(text,1,200),bg,open,updated_at,remind_at FROM notes
                  WHERE (deleted_at IS NOT NULL)=?1
                    AND (title LIKE ?2 ESCAPE '\\' OR text LIKE ?2 ESCAPE '\\')
                  ORDER BY updated_at DESC, id DESC",
@@ -195,8 +213,42 @@ impl Db {
                     bg: r.get(3)?,
                     open: r.get(4)?,
                     updated_at: r.get(5)?,
+                    remind_at: r.get(6)?,
                 })
             })?
+            .collect()
+    }
+
+    /// Sets, moves or (with `None`) clears a reminder. Also stops one that is ringing.
+    pub fn set_reminder(&self, id: i64, at: Option<i64>) -> Result<()> {
+        self.0.execute("UPDATE notes SET remind_at=?2, ringing=0 WHERE id=?1", params![id, at])?;
+        Ok(())
+    }
+
+    pub fn snippet(&self, id: i64) -> Result<String> {
+        self.0.query_row("SELECT substr(text,1,200) FROM notes WHERE id=?1", [id], |r| r.get(0))
+    }
+
+    pub fn next_reminder(&self) -> Result<Option<i64>> {
+        self.0.query_row("SELECT MIN(remind_at) FROM notes WHERE deleted_at IS NULL", [], |r| r.get(0))
+    }
+
+    /// Marks every reminder due by `t` as ringing, reopens those notes and returns them.
+    pub fn ring_due(&self, t: i64) -> Result<Vec<Note>> {
+        self.0
+            .prepare(&format!(
+                "UPDATE notes SET ringing=1, remind_at=NULL, open=1
+                 WHERE remind_at<=?1 AND deleted_at IS NULL RETURNING {NOTE_COLS}"
+            ))?
+            .query_map([t], note)?
+            .collect()
+    }
+
+    /// Every note outside the trash, as (title, markdown).
+    pub fn markdown(&self) -> Result<Vec<(String, String)>> {
+        self.0
+            .prepare("SELECT title,markdown FROM notes WHERE deleted_at IS NULL ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
 
@@ -235,7 +287,7 @@ mod tests {
             let d = Db::open(&path).unwrap();
             let id = d.create("sky").unwrap().id;
             d.save_content(id, &content("Shop", "{}", "milk")).unwrap();
-            d.save_layout(id, &Layout { bg: "mint".into(), fg: "red".into(), x: -50, y: 7, w: 320, h: 280, z: 9 })
+            d.save_layout(id, &Layout { bg: "mint".into(), fg: "red".into(), font: "mono".into(), x: -50, y: 7, w: 320, h: 280, z: 9 })
                 .unwrap();
             id
         };
@@ -245,6 +297,45 @@ mod tests {
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }
+    }
+
+    #[test]
+    fn upgrades_a_version_1_database() {
+        let path = std::env::temp_dir().join(format!("desknotes-upgrade-{}.db", now()));
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute_batch(
+                "PRAGMA user_version=1; INSERT INTO notes (title,created_at,updated_at) VALUES ('old',1,1)",
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let n = Db::open(&path).unwrap().open_notes().unwrap().remove(0);
+            assert_eq!((n.title.as_str(), n.font.as_str(), n.remind_at, n.ringing), ("old", "sans", None, false));
+        }
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
+
+    #[test]
+    fn reminders_ring_once_and_reopen() {
+        let d = db();
+        let [a, b, c] = [(); 3].map(|_| d.create("smoke").unwrap().id);
+        d.set_reminder(a, Some(100)).unwrap();
+        d.set_reminder(b, Some(300)).unwrap();
+        d.set_reminder(c, Some(50)).unwrap();
+        d.set_open(a, false).unwrap();
+        d.trash(c).unwrap();
+        assert_eq!(d.next_reminder().unwrap(), Some(100), "trashed notes do not count");
+        let rung = d.ring_due(200).unwrap();
+        assert_eq!(rung.iter().map(|n| (n.id, n.ringing)).collect::<Vec<_>>(), [(a, true)]);
+        assert!(d.open_notes().unwrap().iter().any(|n| n.id == a), "a closed note comes back");
+        assert!(d.ring_due(200).unwrap().is_empty(), "rings only once");
+        assert_eq!(d.next_reminder().unwrap(), Some(300));
+        d.set_reminder(a, None).unwrap();
+        assert!(!d.get(a).unwrap().unwrap().ringing);
     }
 
     #[test]
@@ -270,7 +361,8 @@ mod tests {
         let d = db();
         let n = d.create("lemon").unwrap();
         d.0.execute("UPDATE notes SET updated_at=5", []).unwrap();
-        d.save_layout(n.id, &Layout { bg: "sky".into(), fg: "auto".into(), x: 1, y: 1, w: 1, h: 1, z: 1 }).unwrap();
+        d.save_layout(n.id, &Layout { bg: "sky".into(), fg: "auto".into(), font: "sans".into(), x: 1, y: 1, w: 1, h: 1, z: 1 })
+            .unwrap();
         assert_eq!(d.get(n.id).unwrap().unwrap().updated_at, 5);
         d.save_content(n.id, &content("a", "", "")).unwrap();
         assert!(d.get(n.id).unwrap().unwrap().updated_at > 5);

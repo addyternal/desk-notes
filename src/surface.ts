@@ -4,18 +4,22 @@ import type { Editor } from '@tiptap/core'
 import { createEditor, type Hooks, insertImages, insertMarkdown, LIMIT } from './editor'
 import { icons } from './icons'
 import { storeImage } from './images'
-import { background, BACKGROUNDS, fontColor, FONTS, when } from './themes'
+import { refreshGlass } from './glass'
+import { inputValue, presets } from './reminders'
+import { FONT_COLOR_KEYS, fontColor, GLASS, glass, glassKey, typeface, TYPEFACES, when, whenShort } from './themes'
 
 interface NoteData {
   id: number; title: string; doc: string; bg: string; fg: string
   x: number | null; y: number | null; w: number; h: number; z: number; updatedAt: number
+  font: string; remindAt: number | null; ringing: boolean
 }
+type Reminder = Pick<NoteData, 'remindAt' | 'ringing'>
 interface Rect { x: number; y: number; w: number; h: number }
 interface Areas { origin: [number, number]; monitors: Rect[] }
 
 const MIN = { w: 260, h: 180 }
 const MAX = { w: 640, h: 720 }
-const SHADOW = 9
+const SHADOW = 13
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi))
 
 const notes = new Map<number, Note>()
@@ -70,7 +74,8 @@ class Note {
   readonly id: number
   /** Position in physical virtual-desktop pixels, size in CSS pixels. */
   x: number; y: number; w: number; h: number
-  private bg: string; private fg: string; private z: number
+  private bg: string; private fg: string; private font: string; private z: number
+  private reminder: Reminder = { remindAt: null, ringing: false }
   private updatedAt: number
   private root = el('section', 'note')
   private title = el('input', 'title', { placeholder: 'Untitled', maxLength: 200, spellcheck: false })
@@ -83,6 +88,9 @@ class Note {
   private linkbar = el('form', 'bar linkbar', { hidden: true })
   private linkInput = el('input', '', { placeholder: 'https://…', spellcheck: false })
   private palette = el('div', 'bar palette', { hidden: true })
+  private remind = el('div', 'bar remind', { hidden: true })
+  private due = el('div', 'bar due', { hidden: true })
+  private glass = el('div', 'glass')
   private marks: [HTMLElement, () => boolean][] = []
   private hooks: Hooks
   editor: Editor
@@ -97,7 +105,8 @@ class Note {
     this.id = d.id
     this.w = clamp(d.w, MIN.w, MAX.w)
     this.h = clamp(d.h, MIN.h, MAX.h)
-    this.bg = d.bg
+    this.bg = glassKey(d.bg)
+    this.font = d.font
     this.fg = d.fg
     this.z = d.z
     this.updatedAt = d.updatedAt
@@ -118,6 +127,7 @@ class Note {
     this.editor = createEditor(this.body, d.doc ? JSON.parse(d.doc) : null, this.hooks)
 
     this.build()
+    this.showReminder(d)
     this.paint()
     this.place()
     this.showInfo()
@@ -130,7 +140,11 @@ class Note {
     head.append(
       this.title,
       button('icon', 'New note', icons.plus, () => void newNote(this.bg)),
-      button('icon', 'Colours', icons.color, () => (this.palette.hidden = !this.palette.hidden)),
+      button('icon', 'Reminder', icons.bell, () => this.toggleRemind()),
+      button('icon', 'Colours and font', icons.color, () => {
+        this.remind.hidden = true
+        this.palette.hidden = !this.palette.hidden
+      }),
       button('icon', 'Notes manager', icons.manager, () => void invoke('open_manager')),
       button('icon', 'Close (kept in notes manager)', icons.close, () => void this.close()),
     )
@@ -153,7 +167,9 @@ class Note {
     }
 
     this.foot.append(this.info, this.count)
-    this.root.append(head, this.palette, this.body, this.linkbar, this.cells, this.tools, this.foot)
+    this.root.append(
+      this.glass, head, this.palette, this.remind, this.body, this.linkbar, this.cells, this.tools, this.due, this.foot,
+    )
     for (const side of ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se']) {
       const grip = el('i', `grip ${side}`)
       grip.addEventListener('pointerdown', (e) => this.startResize(e, side))
@@ -232,20 +248,85 @@ class Note {
       this.marks.push([b, on])
       return b
     }
-    row(Object.entries(BACKGROUNDS).map(([key, { hex }]) =>
-      swatch('', `Background: ${key}`, hex, '', () => (this.bg = key), () => this.bg === key)))
-    row(['auto', ...Object.keys(FONTS)].map((key) =>
-      swatch('font', `Font: ${key}`, FONTS[key] ?? 'var(--auto)', 'A', () => (this.fg = key), () => this.fg === key)))
+    row(Object.entries(GLASS).map(([key, { chip }]) =>
+      swatch('', `Background: ${key}`, chip, '', () => (this.bg = key), () => this.bg === key)))
+    row(FONT_COLOR_KEYS.map((key) =>
+      swatch('font', `Font colour: ${key}`, `var(--font-${key})`, 'A', () => (this.fg = key), () => this.fg === key)))
+    row(Object.entries(TYPEFACES).map(([key, { label, css }]) => {
+      const b = button('text', `Font: ${label}`, label, () => {
+        this.font = key
+        this.paint()
+        this.layoutChanged()
+      })
+      b.style.fontFamily = css
+      this.marks.push([b, () => typeface(this.font) === TYPEFACES[key]])
+      return b
+    }))
     row([button('text', 'Copy the note as markdown', 'Copy as markdown', () => void this.copyMarkdown())])
+  }
+
+  // ---- Reminder ----
+
+  private toggleRemind() {
+    this.palette.hidden = true
+    this.remind.hidden = !this.remind.hidden
+    if (this.remind.hidden) return
+    const now = new Date()
+    const time = el('input', '', {
+      type: 'datetime-local', min: inputValue(now), required: true,
+      value: inputValue(new Date(this.reminder.remindAt ?? now.getTime() + 3_600_000)),
+    })
+    time.setAttribute('aria-label', 'Reminder date and time')
+    const form = el('form')
+    form.append(time, el('button', 'text', { type: 'submit', textContent: 'Set' }))
+    form.onsubmit = (e) => {
+      e.preventDefault()
+      void this.setReminder(new Date(time.value).getTime())
+    }
+    this.remind.replaceChildren(
+      ...presets(now).map(([label, at]) => button('text', `Remind me: ${label}`, label, () => void this.setReminder(at.getTime()))),
+      form,
+    )
+  }
+
+  private async setReminder(at: number | null) {
+    this.remind.hidden = true
+    try {
+      // The notification quotes the note, so it needs the latest text.
+      await this.flush()
+      await invoke('set_reminder', { id: this.id, at })
+    } catch (e) {
+      this.say(`Reminder not saved: ${e}`)
+    }
+  }
+
+  showReminder({ remindAt, ringing }: Reminder) {
+    this.reminder = { remindAt, ringing }
+    this.due.hidden = !remindAt && !ringing
+    this.due.classList.toggle('ringing', ringing)
+    const text = el('span', '', { textContent: ringing ? 'Reminder' : remindAt ? whenShort(remindAt) : '' })
+    const snooze = button('text', 'Remind me again in 10 minutes', '10 min', () => void this.setReminder(Date.now() + 600_000))
+    this.due.innerHTML = icons.bell
+    this.due.append(
+      text,
+      ...(ringing ? [snooze] : []),
+      button('text', ringing ? 'Done' : 'Cancel reminder', ringing ? 'Done' : 'Cancel', () => void this.setReminder(null)),
+    )
   }
 
   // ---- Look and state ----
 
   private paint() {
     const s = this.root.style
-    s.setProperty('--bg', background(this.bg).hex)
+    const { solid, tint, dark } = glass(this.bg)
+    const face = typeface(this.font)
+    this.root.classList.toggle('light', !dark)
+    s.setProperty('--bg', solid)
+    s.setProperty('--tint', tint)
+    s.setProperty('--face', face.css)
+    s.setProperty('--size', face.size)
     s.setProperty('--fg', fontColor(this.bg, this.fg))
-    s.setProperty('--auto', background(this.bg).ink)
+    for (const key of FONT_COLOR_KEYS) s.setProperty(`--font-${key}`, fontColor(this.bg, key))
     this.showState()
   }
 
@@ -299,7 +380,10 @@ class Note {
   private draw() {
     const s = devicePixelRatio
     const st = this.root.style
-    st.transform = `translate(${(this.x - areas.origin[0]) / s}px, ${(this.y - areas.origin[1]) / s}px)`
+    const x = (this.x - areas.origin[0]) / s
+    const y = (this.y - areas.origin[1]) / s
+    st.transform = `translate(${x}px, ${y}px)`
+    this.glass.style.cssText = `width:${innerWidth}px;height:${innerHeight}px;transform:translate(${-x}px,${-y}px)`
     st.width = `${this.w}px`
     st.height = `${this.h}px`
     st.zIndex = String(this.z)
@@ -481,8 +565,8 @@ class Note {
 
   async saveLayout() {
     clearTimeout(this.layoutTimer)
-    const { bg, fg, x, y, w, h, z } = this
-    await invoke('save_layout', { id: this.id, layout: { bg, fg, x, y, w, h, z } }).catch((e) => this.say(String(e)))
+    const { bg, fg, font, x, y, w, h, z } = this
+    await invoke('save_layout', { id: this.id, layout: { bg, fg, font, x, y, w, h, z } }).catch((e) => this.say(String(e)))
   }
 
   private async close() {
@@ -517,11 +601,15 @@ function freeSpot(w: number) {
 
 function show(d: NoteData, focus: boolean): Note {
   let note = notes.get(d.id)
-  if (note) note.flash()
-  else {
+  if (note) {
+    note.showReminder(d)
+    note.raise()
+    note.flash()
+  } else {
     note = new Note(d)
     notes.set(d.id, note)
     updateRegion()
+    if (d.ringing) note.flash()
   }
   if (focus) {
     note.raise()
@@ -538,6 +626,7 @@ const WELCOME = `Notes sit on the desktop, **behind** every app.
 
 - [x] Drag the top bar to move, any edge to resize
 - [ ] Paste some markdown, it renders as you paste
+- [ ] Set a reminder with the bell
 - [ ] Type \`# \`, \`- \`, \`1. \`, \`[ ] \` or \`---\` to format
 
 Closing a note keeps it. Delete it from the **notes manager** (the tray icon, or the three lines above).
@@ -552,8 +641,11 @@ async function start() {
   await Promise.all([
     listen<{ note: NoteData; focus: boolean }>('note-show', (e) => void show(e.payload.note, e.payload.focus)),
     listen<number>('note-hide', (e) => void notes.get(e.payload)?.remove()),
+    listen<Reminder & { id: number }>('note-reminder', (e) => notes.get(e.payload.id)?.showReminder(e.payload)),
+    listen('wallpaper', () => void refreshGlass(areas.origin)),
     listen<Areas>('areas', (e) => {
       areas = e.payload
+      void refreshGlass(areas.origin, true)
       lastRegion = ''
       for (const n of notes.values()) n.place()
     }),
@@ -564,9 +656,13 @@ async function start() {
   ])
   const boot = await invoke<{ notes: NoteData[]; areas: Areas; firstRun: boolean }>('bootstrap')
   areas = boot.areas
+  // Notes wait for the glass, so they never appear without it. Not for long, though.
+  await Promise.race([refreshGlass(areas.origin).catch(console.warn), new Promise((r) => setTimeout(r, 1500))])
+  // A slideshow does not always announce its next picture.
+  setInterval(() => void refreshGlass(areas.origin), 60_000)
   for (const n of boot.notes) show(n, false)
   if (boot.firstRun) {
-    const note = show({ ...(await invoke<NoteData>('create_note', { bg: 'lemon' })), title: 'Welcome', w: 340, h: 430 }, false)
+    const note = show({ ...(await invoke<NoteData>('create_note', { bg: 'smoke' })), title: 'Welcome', w: 350, h: 470 }, false)
     insertMarkdown(note.editor, WELCOME)
   }
 }

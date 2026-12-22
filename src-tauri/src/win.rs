@@ -123,6 +123,11 @@ unsafe extern "system" fn surface_proc(
         WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 => {
             let _ = PostMessageW(Some(hwnd), WM_RELAYOUT, WPARAM(0), LPARAM(0));
         }
+        WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETDESKWALLPAPER.0 => {
+            if let Some(app) = APP.get() {
+                let _ = app.emit_to("surface", "wallpaper", ());
+            }
+        }
         WM_RELAYOUT => {
             fit_to_desktop(hwnd);
             if let Some(app) = APP.get() {
@@ -178,7 +183,7 @@ pub fn set_region(hwnd: HWND, rects: Option<&[Rect]>) {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 

@@ -1,7 +1,9 @@
+@import './fonts.css';
+
 * { box-sizing: border-box; }
 html, body {
   margin: 0; height: 100%; overflow: hidden; background: transparent;
-  font: 14px/1.45 'Segoe UI Variable Text', 'Segoe UI', sans-serif; user-select: none;
+  font: 14px/1.45 'Figtree Variable', 'Segoe UI', sans-serif; user-select: none;
 }
 /* clip, not hidden: a caret below the screen edge must not scroll all notes away. */
 #desk { position: absolute; inset: 0; overflow: clip; }
@@ -9,30 +11,38 @@ button, input { font: inherit; color: inherit; }
 
 .note {
   position: absolute; left: 0; top: 0; display: flex; flex-direction: column;
-  background: var(--bg); color: var(--fg); border-radius: 6px; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent);
-  box-shadow: 0 2px 7px rgb(0 0 0 / 0.28);
-  contain: layout style;
+  background: var(--bg); color: var(--fg); border-radius: 14px; overflow: hidden;
+  box-shadow: 0 3px 12px rgb(0 0 0 / 0.34);
+  contain: layout style; isolation: isolate;
   --soft: color-mix(in srgb, var(--fg) 9%, transparent);
   --line: color-mix(in srgb, var(--fg) 28%, transparent);
-  --dim: color-mix(in srgb, var(--fg) 72%, var(--bg));
+  --dim: color-mix(in srgb, var(--fg) 78%, var(--bg));
 }
+/* The frosted wallpaper, held still while the note moves over it. */
+.glass { position: absolute; left: 0; top: 0; z-index: -2; background: var(--wall) 0 0 / 100% 100%; pointer-events: none; }
+/* Tint, and light catching the rim. */
+.note::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(160deg, rgb(255 255 255 / 0.1), transparent 45%), var(--tint);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.28);
+}
+.note.light::before { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.55), inset 0 0 0 1px rgb(0 0 0 / 0.08); }
 .note.flash { animation: flash 0.9s ease-out; }
 @keyframes flash { 0%, 50% { outline: 3px solid var(--fg); outline-offset: -3px; } 100% { outline: 3px solid transparent; outline-offset: -3px; } }
 @media (prefers-reduced-motion: reduce) { .note.flash { animation-timing-function: step-end; } }
 
-.head { display: flex; align-items: center; gap: 1px; padding: 5px 5px 3px 12px; cursor: grab; }
+.head { display: flex; align-items: center; gap: 1px; padding: 8px 8px 4px 15px; cursor: grab; }
 .head:active { cursor: grabbing; }
 .title {
   flex: 1; min-width: 0; padding: 2px 0; border: 0; outline: 0; background: none;
-  font-weight: 650; font-size: 15px; text-overflow: ellipsis; cursor: inherit;
+  font-weight: 650; font-size: 15.5px; letter-spacing: -0.005em; text-overflow: ellipsis; cursor: inherit;
 }
 .title:focus { cursor: text; }
 .title::placeholder { color: var(--dim); font-weight: 500; opacity: 0.75; }
 
 .icon {
   display: grid; place-items: center; min-width: 0; height: 24px; padding: 0; border: 0;
-  border-radius: 4px; background: none; cursor: pointer; font-size: 13px;
+  border-radius: 7px; background: none; cursor: pointer; font-size: 13px;
 }
 .head .icon { flex: 0 0 24px; opacity: 0; }
 .note:is(:hover, :focus-within) .head .icon { opacity: 0.8; }
@@ -40,7 +50,9 @@ button, input { font: inherit; color: inherit; }
 .note .head .icon:hover, .note .head .icon:focus-visible { opacity: 1; }
 :is(.icon, .swatch, .text):focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
-.body { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 12px; cursor: text; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.body { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 15px; cursor: text; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.body { font-family: var(--face); font-size: var(--size); }
+.title { font-family: var(--face); }
 .tiptap { display: flow-root; min-height: 100%; outline: 0; user-select: text; overflow-wrap: anywhere; padding-bottom: 8px; }
 .tiptap > :first-child { margin-top: 2px; }
 .tiptap p { margin: 0 0 4px; }
@@ -58,7 +70,7 @@ button, input { font: inherit; color: inherit; }
 .tiptap hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .tiptap hr.ProseMirror-selectednode { border-color: var(--fg); }
 .tiptap blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--line); }
-.tiptap code { font: 12.5px/1.45 'Cascadia Mono', Consolas, monospace; background: var(--soft); border-radius: 3px; padding: 1px 4px; }
+.tiptap code { font: 12.5px/1.5 'JetBrains Mono Variable', Consolas, monospace; background: var(--soft); border-radius: 3px; padding: 1px 4px; }
 .tiptap pre { margin: 4px 0 6px; padding: 8px 10px; background: var(--soft); border-radius: 4px; overflow-x: auto; }
 .tiptap pre code { background: none; padding: 0; }
 .tiptap img { max-width: 100%; height: auto; border-radius: 3px; vertical-align: bottom; }
@@ -75,17 +87,27 @@ button, input { font: inherit; color: inherit; }
 .bar[hidden], .note:not(:focus-within) .bar.tools, .note:not(:focus-within) .bar.cells { display: none; }
 .tools { padding: 3px 4px; gap: 0; }
 .tools .icon { flex: 1; }
-.text { border: 0; background: none; border-radius: 4px; padding: 2px 6px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.text { border: 0; background: none; border-radius: 6px; padding: 2px 6px; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .text:hover { background: color-mix(in srgb, var(--fg) 14%, transparent); }
 .cells .text { flex: 1; padding: 2px; }
-.linkbar input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 4px; background: none; padding: 2px 6px; outline-color: var(--fg); }
-.palette { flex-wrap: wrap; gap: 6px; padding: 7px 12px; }
+.linkbar input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 2px 6px; outline-color: var(--fg); }
+.palette, .remind { flex-wrap: wrap; gap: 7px; padding: 8px 15px 10px; border: 0; }
+.palette .text, .remind .text { background: var(--soft); padding: 3px 9px; }
+.palette .text.on { background: color-mix(in srgb, var(--fg) 24%, transparent); }
+.remind input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 2px 6px; font-size: 12px; outline-color: var(--fg); }
+.note:not(.light) .remind input { color-scheme: dark; }
+.remind form { display: flex; gap: 6px; width: 100%; }
+.due { gap: 6px; padding: 4px 9px 4px 15px; font-size: 12px; }
+.due > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.due svg { flex: none; }
+.due.ringing { background: var(--fg); color: var(--bg); font-weight: 600; }
+.due.ringing .text:hover { background: color-mix(in srgb, var(--bg) 18%, transparent); }
 .palette > div { display: flex; flex-wrap: wrap; gap: 5px; width: 100%; align-items: center; }
-.swatch { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); padding: 0; cursor: pointer; background: var(--c); }
+.swatch { width: 21px; height: 21px; border-radius: 50%; border: 1px solid rgb(255 255 255 / 0.35); padding: 0; cursor: pointer; background: var(--c); }
 .swatch.font { background: none; font-size: 13px; font-weight: 700; color: var(--c); display: grid; place-items: center; }
 .swatch.on { outline: 2px solid var(--fg); outline-offset: 1px; }
 
-.foot { display: flex; justify-content: space-between; gap: 8px; padding: 2px 12px 5px; font-size: 11px; color: var(--dim); white-space: nowrap; }
+.foot { display: flex; justify-content: space-between; gap: 8px; padding: 3px 15px 8px; font-size: 11px; color: var(--dim); white-space: nowrap; }
 .foot .msg { overflow: hidden; text-overflow: ellipsis; }
 
 .grip { position: absolute; }

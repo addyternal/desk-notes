@@ -6,6 +6,7 @@ export const icons = {
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   color: svg('<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.500 5.500 0 0 0 0-11z" fill="currentColor"/>'),
   manager: svg('<path d="M2.500 4h11M2.500 8h11M2.500 12h11"/>'),
+  bell: svg('<path d="M4 11V7a4 4 0 0 1 8 0v4l1.200 1.200H2.800zM6.700 14h2.600"/>'),
   bullet: svg('<path d="M6 4h8M6 8h8M6 12h8M2.500 4h.01M2.500 8h.01M2.500 12h.01"/>'),
   ordered: svg('<path d="M7 4h7M7 8h7M7 12h7M2 3l1-.6V6M2 10.300c.4-.9 2-.7 1.700.4L2 13h2"/>'),
   task: svg('<rect x="2.500" y="2.500" width="11" height="11" rx="2"/><path d="M5.500 8l2 2 3.200-4"/>'),

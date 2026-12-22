@@ -16,4 +16,9 @@ Tauri 2 (Rust), WebView2, SQLite, TipTap/ProseMirror.
   desktop window and always restacks itself to the bottom.
 - Content is stored as editor JSON (exact), plus markdown and plain text copies, in
   `%APPDATA%\com.desknotes.app\notes.db`. Images are in the same file.
+- The glass is the desktop wallpaper, blurred once at 1/8 size (`src/glass.ts`); each note
+  shows its piece of it.
+- Reminders ring as Windows notifications (`src-tauri/src/reminders.rs`), because notes
+  never come to the front.
+- "Export as markdown" in the notes manager writes one `.md` per note plus an `images` folder.
 - Set `DESKNOTES_DATA_DIR` to run against another folder. Autostart is then left alone.

@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod db;
+mod export;
+mod reminders;
+mod wallpaper;
 mod win;
 
 use db::{Content, Db, Layout, Note, Summary};
@@ -13,6 +16,7 @@ use tauri::http::{Response, StatusCode};
 use tauri::ipc::{InvokeBody, Request};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 struct Store {
@@ -61,7 +65,7 @@ fn bootstrap(store: State<Store>) -> Res<Boot> {
 
 #[tauri::command(async)]
 fn create_note(app: AppHandle, store: State<Store>, bg: Option<String>) -> Res<Note> {
-    let note = store.with(|d| d.create(bg.as_deref().unwrap_or("lemon")))?;
+    let note = store.with(|d| d.create(bg.as_deref().unwrap_or("smoke")))?;
     changed(&app);
     Ok(note)
 }
@@ -114,7 +118,10 @@ fn trash_note(app: AppHandle, store: State<Store>, id: i64) -> Res<()> {
 #[tauri::command(async)]
 fn restore_note(app: AppHandle, store: State<Store>, id: i64) -> Res<()> {
     store.with(|d| d.restore(id))?;
-    set_open(app, store, id, true)
+    set_open(app.clone(), store, id, true)?;
+    // A reminder that came due while the note was in the trash goes off now.
+    app.state::<reminders::Bell>().wake();
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -122,6 +129,37 @@ fn purge_note(app: AppHandle, store: State<Store>, id: i64) -> Res<()> {
     store.with(|d| d.purge(id))?;
     changed(&app);
     Ok(())
+}
+
+#[tauri::command(async)]
+fn set_reminder(app: AppHandle, id: i64, at: Option<i64>) -> Res<()> {
+    reminders::set(&app, id, at)
+}
+
+#[tauri::command(async)]
+fn wallpaper() -> wallpaper::Wallpaper {
+    wallpaper::current()
+}
+
+#[tauri::command(async)]
+fn wallpaper_image(path: String) -> Res<tauri::ipc::Response> {
+    // Only ever a file Windows itself names as the wallpaper.
+    if !wallpaper::current().monitors.iter().any(|m| m.path == path) {
+        return Err("not the wallpaper".into());
+    }
+    std::fs::read(path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+/// Asks for a folder and writes every note there. `None` when the user cancels.
+#[tauri::command(async)]
+fn export_notes(store: State<Store>, folder: String) -> Res<Option<usize>> {
+    let Some(parent) = rfd::FileDialog::new().set_title("Export notes to").pick_folder() else {
+        return Ok(None);
+    };
+    let dir = parent.join(folder);
+    let count = export::write_all(&store.db, &dir)?;
+    win::shell_open(&dir.to_string_lossy());
+    Ok(Some(count))
 }
 
 #[tauri::command(async)]
@@ -219,6 +257,8 @@ fn show_manager(app: &AppHandle) {
             .skip_taskbar(true)
             .minimizable(false)
             .visible(false)
+            .transparent(true)
+            .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
             .on_navigation(is_app_url)
             .build();
     });
@@ -310,7 +350,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bootstrap, create_note, new_note, save_content, save_layout, set_open, trash_note, restore_note,
             purge_note, list_notes, save_image, set_region, open_link, open_data_folder, get_autostart,
-            set_autostart, open_manager, manager_ready, quit
+            set_autostart, set_reminder, wallpaper, wallpaper_image, export_notes, open_manager, manager_ready, quit
         ])
         .setup(move |app| {
             let testing = test_dir.is_some();
@@ -328,8 +368,11 @@ fn main() {
                     win::refresh_autostart_path();
                 }
             }
+            reminders::register_app(&dir);
             app.manage(Store { db: Mutex::new(db), dir });
+            app.manage(reminders::Bell::default());
             show_surface(app.handle())?;
+            reminders::start(app.handle());
             build_tray(app.handle())?;
             Ok(())
         })

@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { background, when } from './themes'
+import { glass, when, whenShort } from './themes'
 
-interface Summary { id: number; title: string; snippet: string; bg: string; open: boolean; updatedAt: number }
+interface Summary { id: number; title: string; snippet: string; bg: string; open: boolean; updatedAt: number; remindAt: number | null }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const search = $<HTMLInputElement>('search')
@@ -13,7 +13,7 @@ let trash = false
 let request = 0
 
 const run = (cmd: string, args?: Record<string, unknown>) =>
-  invoke(cmd, args).then(
+  invoke(cmd, args).finally(() => status.classList.remove('ok')).then(
     () => (status.textContent = ''),
     (e) => (status.textContent = String(e)),
   )
@@ -31,7 +31,7 @@ function row(n: Summary) {
   r.className = 'row'
   const chip = document.createElement('span')
   chip.className = 'chip'
-  chip.style.background = background(n.bg).hex
+  chip.style.background = glass(n.bg).chip
   const info = document.createElement('div')
   info.className = 'info'
   const title = document.createElement('strong')
@@ -39,7 +39,7 @@ function row(n: Summary) {
   const snippet = document.createElement('p')
   snippet.textContent = n.snippet.replace(/\s+/g, ' ').trim() || 'Empty note'
   const time = document.createElement('time')
-  time.textContent = `Updated ${when(n.updatedAt)}`
+  time.textContent = `Updated ${when(n.updatedAt)}` + (n.remindAt ? ` · Reminder ${whenShort(n.remindAt)}` : '')
   info.append(title, snippet, time)
   r.append(chip, info)
   const { id } = n
@@ -86,6 +86,20 @@ search.oninput = () => void refresh()
 $('new').onclick = () => void run('new_note')
 $('tab-notes').onclick = () => showTab(false)
 $('tab-trash').onclick = () => showTab(true)
+$('export').onclick = async () => {
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  const folder = `Desk Notes ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`
+  status.classList.remove('ok')
+  try {
+    const count = await invoke<number | null>('export_notes', { folder })
+    if (count === null) return
+    status.classList.add('ok')
+    status.textContent = `Exported ${count} ${count === 1 ? 'note' : 'notes'}`
+  } catch (e) {
+    status.textContent = `Export failed: ${e}`
+  }
+}
 $('folder').onclick = () => void run('open_data_folder')
 autostart.onchange = async () => {
   try {
