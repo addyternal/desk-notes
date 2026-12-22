@@ -1,0 +1,588 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type { Editor } from '@tiptap/core'
+import { createEditor, type Hooks, insertImages, insertMarkdown, LIMIT } from './editor'
+import { icons } from './icons'
+import { storeImage } from './images'
+import { background, BACKGROUNDS, fontColor, FONTS, when } from './themes'
+
+interface NoteData {
+  id: number; title: string; doc: string; bg: string; fg: string
+  x: number | null; y: number | null; w: number; h: number; z: number; updatedAt: number
+}
+interface Rect { x: number; y: number; w: number; h: number }
+interface Areas { origin: [number, number]; monitors: Rect[] }
+
+const MIN = { w: 260, h: 180 }
+const MAX = { w: 640, h: 720 }
+const SHADOW = 9
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi))
+
+const notes = new Map<number, Note>()
+let areas: Areas = { origin: [0, 0], monitors: [] }
+let topZ = 0
+const desk = document.getElementById('desk')!
+
+// ---- Which parts of the desktop the notes occupy ----
+
+let moving = false
+let regionQueued = false
+let lastRegion = ''
+
+function updateRegion() {
+  if (regionQueued) return
+  regionQueued = true
+  requestAnimationFrame(() => {
+    regionQueued = false
+    const s = devicePixelRatio
+    const rects = moving
+      ? null
+      : [...notes.values()].map((n) => ({
+          x: Math.floor(n.x - areas.origin[0] - SHADOW * s),
+          y: Math.floor(n.y - areas.origin[1] - SHADOW * s),
+          w: Math.ceil((n.w + SHADOW * 2) * s),
+          h: Math.ceil((n.h + SHADOW * 2) * s),
+        }))
+    const key = JSON.stringify(rects)
+    if (key === lastRegion) return
+    lastRegion = key
+    void invoke('set_region', { rects })
+  })
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', props: object = {}): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  e.className = cls
+  Object.assign(e, props)
+  return e
+}
+
+function button(cls: string, label: string, html: string, run: () => void) {
+  const b = el('button', cls, { type: 'button', title: label, innerHTML: html, onclick: run })
+  b.setAttribute('aria-label', label)
+  // Keeps the caret and selection where they are in the text.
+  b.addEventListener('pointerdown', (e) => e.preventDefault())
+  b.addEventListener('mousedown', (e) => e.preventDefault())
+  return b
+}
+
+class Note {
+  readonly id: number
+  /** Position in physical virtual-desktop pixels, size in CSS pixels. */
+  x: number; y: number; w: number; h: number
+  private bg: string; private fg: string; private z: number
+  private updatedAt: number
+  private root = el('section', 'note')
+  private title = el('input', 'title', { placeholder: 'Untitled', maxLength: 200, spellcheck: false })
+  private body = el('div', 'body')
+  private foot = el('footer', 'foot')
+  private info = el('span', 'msg')
+  private count = el('span')
+  private tools = el('div', 'bar tools')
+  private cells = el('div', 'bar cells', { hidden: true })
+  private linkbar = el('form', 'bar linkbar', { hidden: true })
+  private linkInput = el('input', '', { placeholder: 'https://…', spellcheck: false })
+  private palette = el('div', 'bar palette', { hidden: true })
+  private marks: [HTMLElement, () => boolean][] = []
+  private hooks: Hooks
+  editor: Editor
+
+  private dirty = false
+  private saving: Promise<void> = Promise.resolve()
+  private contentTimer = 0
+  private layoutTimer = 0
+  private messageTimer = 0
+
+  constructor(d: NoteData) {
+    this.id = d.id
+    this.w = clamp(d.w, MIN.w, MAX.w)
+    this.h = clamp(d.h, MIN.h, MAX.h)
+    this.bg = d.bg
+    this.fg = d.fg
+    this.z = d.z
+    this.updatedAt = d.updatedAt
+    topZ = Math.max(topZ, d.z)
+    const spot = d.x === null || d.y === null ? freeSpot(this.w) : { x: d.x, y: d.y }
+    this.x = spot.x
+    this.y = spot.y
+    this.title.value = d.title
+    this.root.setAttribute('aria-label', 'Note')
+
+    this.hooks = {
+      onChange: () => this.changed(),
+      onState: () => this.showState(),
+      onLimit: () => this.say(`Limit of ${LIMIT.toLocaleString()} characters reached`),
+      onLink: (url) => void invoke('open_link', { url }).catch((e) => this.say(String(e))),
+      storeImages: (files) => this.storeImages(files),
+    }
+    this.editor = createEditor(this.body, d.doc ? JSON.parse(d.doc) : null, this.hooks)
+
+    this.build()
+    this.paint()
+    this.place()
+    this.showInfo()
+    desk.append(this.root)
+    if (d.x === null) this.layoutChanged()
+  }
+
+  private build() {
+    const head = el('header', 'head')
+    head.append(
+      this.title,
+      button('icon', 'New note', icons.plus, () => void newNote(this.bg)),
+      button('icon', 'Colours', icons.color, () => (this.palette.hidden = !this.palette.hidden)),
+      button('icon', 'Notes manager', icons.manager, () => void invoke('open_manager')),
+      button('icon', 'Close (kept in notes manager)', icons.close, () => void this.close()),
+    )
+    this.buildTools()
+    this.buildPalette()
+
+    this.linkbar.append(
+      this.linkInput,
+      el('button', 'text', { type: 'submit', textContent: 'Apply' }),
+      button('text', 'Remove link', 'Remove', () => this.applyLink('')),
+    )
+    this.linkbar.onsubmit = (e) => {
+      e.preventDefault()
+      this.applyLink(this.linkInput.value.trim())
+    }
+    this.linkInput.onkeydown = (e) => {
+      if (e.key !== 'Escape') return
+      this.linkbar.hidden = true
+      this.editor.commands.focus()
+    }
+
+    this.foot.append(this.info, this.count)
+    this.root.append(head, this.palette, this.body, this.linkbar, this.cells, this.tools, this.foot)
+    for (const side of ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se']) {
+      const grip = el('i', `grip ${side}`)
+      grip.addEventListener('pointerdown', (e) => this.startResize(e, side))
+      this.root.append(grip)
+    }
+
+    this.root.addEventListener('pointerdown', () => this.raise(), true)
+    this.root.addEventListener('focusout', () => void this.flush())
+    this.root.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        this.editLink()
+      }
+    })
+    head.addEventListener('pointerdown', (e) => this.startMove(e))
+    this.title.addEventListener('input', () => this.changed())
+    this.title.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return
+      e.preventDefault()
+      this.editor.commands.focus('start')
+    })
+    // Clicking the empty space under the text puts the caret at the end.
+    this.body.addEventListener('mousedown', (e) => {
+      if (e.target !== this.body) return
+      e.preventDefault()
+      this.editor.commands.focus('end')
+    })
+  }
+
+  private buildTools() {
+    const c = () => this.editor.chain().focus()
+    const add = (label: string, html: string, run: () => void, on?: () => boolean) => {
+      const b = button('icon', label, html, run)
+      if (on) this.marks.push([b, on])
+      this.tools.append(b)
+    }
+    const is = (name: string) => () => this.editor.isActive(name)
+    add('Bold (Ctrl+B)', '<b>B</b>', () => c().toggleBold().run(), is('bold'))
+    add('Italic (Ctrl+I)', '<i>I</i>', () => c().toggleItalic().run(), is('italic'))
+    add('Underline (Ctrl+U)', '<u>U</u>', () => c().toggleUnderline().run(), is('underline'))
+    add('Strikethrough', '<s>S</s>', () => c().toggleStrike().run(), is('strike'))
+    add('Heading (click again for the next size)', 'H', () => {
+      const level = (this.editor.getAttributes('heading').level ?? 0) as number
+      if (level >= 3) c().setParagraph().run()
+      else c().setHeading({ level: (level + 1) as 1 | 2 | 3 }).run()
+    }, is('heading'))
+    add('Bullet list', icons.bullet, () => c().toggleBulletList().run(), is('bulletList'))
+    add('Numbered list', icons.ordered, () => c().toggleOrderedList().run(), is('orderedList'))
+    add('Checklist', icons.task, () => c().toggleTaskList().run(), is('taskList'))
+    add('Link (Ctrl+K)', icons.link, () => this.editLink(), is('link'))
+    add('Image', icons.image, () => this.pickImage())
+    add('Table', icons.table, () => c().insertTable({ rows: 3, cols: 2, withHeaderRow: true }).run(), is('table'))
+    add('Horizontal line', icons.rule, () => c().setHorizontalRule().run())
+
+    const cell = (label: string, text: string, run: () => void) => this.cells.append(button('text', label, text, run))
+    cell('Add row below', '+ Row', () => c().addRowAfter().run())
+    cell('Add column to the right', '+ Col', () => c().addColumnAfter().run())
+    cell('Delete row', '− Row', () => c().deleteRow().run())
+    cell('Delete column', '− Col', () => c().deleteColumn().run())
+    cell('Delete table', 'Delete', () => c().deleteTable().run())
+  }
+
+  private buildPalette() {
+    const row = (items: HTMLElement[]) => {
+      const r = el('div')
+      r.append(...items)
+      this.palette.append(r)
+    }
+    const swatch = (cls: string, label: string, color: string, text: string, pick: () => void, on: () => boolean) => {
+      const b = button(`swatch ${cls}`, label, text, () => {
+        pick()
+        this.paint()
+        this.layoutChanged()
+      })
+      b.style.setProperty('--c', color)
+      this.marks.push([b, on])
+      return b
+    }
+    row(Object.entries(BACKGROUNDS).map(([key, { hex }]) =>
+      swatch('', `Background: ${key}`, hex, '', () => (this.bg = key), () => this.bg === key)))
+    row(['auto', ...Object.keys(FONTS)].map((key) =>
+      swatch('font', `Font: ${key}`, FONTS[key] ?? 'var(--auto)', 'A', () => (this.fg = key), () => this.fg === key)))
+    row([button('text', 'Copy the note as markdown', 'Copy as markdown', () => void this.copyMarkdown())])
+  }
+
+  // ---- Look and state ----
+
+  private paint() {
+    const s = this.root.style
+    s.setProperty('--bg', background(this.bg).hex)
+    s.setProperty('--fg', fontColor(this.bg, this.fg))
+    s.setProperty('--auto', background(this.bg).ink)
+    this.showState()
+  }
+
+  private stateQueued = false
+  private showState() {
+    if (this.stateQueued) return
+    this.stateQueued = true
+    requestAnimationFrame(() => {
+      this.stateQueued = false
+      if (this.editor.isDestroyed) return
+      for (const [b, on] of this.marks) b.classList.toggle('on', on())
+      this.cells.hidden = !this.editor.isActive('table')
+      const n = this.editor.state.doc.textContent.length
+      this.count.textContent = `${n.toLocaleString()} / ${LIMIT.toLocaleString()}`
+    })
+  }
+
+  private showInfo() {
+    this.info.textContent = `Updated ${when(this.updatedAt)}`
+  }
+
+  private say(text: string) {
+    this.info.textContent = text
+    clearTimeout(this.messageTimer)
+    this.messageTimer = window.setTimeout(() => this.showInfo(), 4000)
+  }
+
+  flash() {
+    this.root.classList.remove('flash')
+    void this.root.offsetWidth
+    this.root.classList.add('flash')
+  }
+
+  // ---- Placement ----
+
+  /** Draws the note at its position, brought back into view if its monitor is gone. */
+  place() {
+    const s = devicePixelRatio
+    const cx = this.x + (this.w * s) / 2
+    const cy = this.y + 14 * s
+    const away = (m: Rect) =>
+      Math.hypot(cx - clamp(cx, m.x, m.x + m.w), cy - clamp(cy, m.y, m.y + m.h))
+    const m = [...areas.monitors].sort((a, b) => away(a) - away(b))[0]
+    if (m) {
+      this.x = Math.round(clamp(this.x, m.x - (this.w - 80) * s, m.x + m.w - 80 * s))
+      this.y = Math.round(clamp(this.y, m.y, m.y + m.h - 34 * s))
+    }
+    this.draw()
+  }
+
+  private draw() {
+    const s = devicePixelRatio
+    const st = this.root.style
+    st.transform = `translate(${(this.x - areas.origin[0]) / s}px, ${(this.y - areas.origin[1]) / s}px)`
+    st.width = `${this.w}px`
+    st.height = `${this.h}px`
+    st.zIndex = String(this.z)
+    updateRegion()
+  }
+
+  raise() {
+    if (this.z === topZ && [...notes.values()].every((n) => n === this || n.z < topZ)) return
+    this.z = ++topZ
+    this.root.style.zIndex = String(this.z)
+    this.layoutChanged()
+  }
+
+  /** Runs a pointer gesture with the whole surface unlocked, so the note is never cut off. */
+  private gesture(e: PointerEvent, move: (dx: number, dy: number) => void, tap?: () => void) {
+    if (e.button !== 0) return
+    const target = e.currentTarget as HTMLElement
+    const { screenX, screenY, pointerId } = e
+    let started = false
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.screenX - screenX
+      const dy = ev.screenY - screenY
+      if (!started) {
+        if (Math.hypot(dx, dy) < 4) return
+        started = true
+        moving = true
+      }
+      move(dx, dy)
+      this.draw()
+    }
+    const end = () => {
+      target.removeEventListener('pointermove', onMove)
+      target.removeEventListener('pointerup', end)
+      target.removeEventListener('pointercancel', end)
+      moving = false
+      if (started) {
+        this.place()
+        this.layoutChanged()
+      } else tap?.()
+    }
+    target.setPointerCapture(pointerId)
+    target.addEventListener('pointermove', onMove)
+    target.addEventListener('pointerup', end)
+    target.addEventListener('pointercancel', end)
+  }
+
+  private startMove(e: PointerEvent) {
+    if ((e.target as HTMLElement).closest('button')) return
+    // A title being edited keeps normal text selection.
+    if (e.target === this.title && document.activeElement === this.title) return
+    e.preventDefault()
+    const { x, y } = this
+    const s = devicePixelRatio
+    this.gesture(
+      e,
+      (dx, dy) => {
+        this.x = Math.round(x + dx * s)
+        this.y = Math.round(y + dy * s)
+      },
+      () => e.target === this.title && this.title.focus(),
+    )
+  }
+
+  private startResize(e: PointerEvent, side: string) {
+    e.preventDefault()
+    e.stopPropagation()
+    const { x, y, w, h } = this
+    const s = devicePixelRatio
+    this.gesture(e, (dx, dy) => {
+      if (side.includes('e')) this.w = Math.round(clamp(w + dx, MIN.w, MAX.w))
+      if (side.includes('s')) this.h = Math.round(clamp(h + dy, MIN.h, MAX.h))
+      if (side.includes('w')) {
+        this.w = Math.round(clamp(w - dx, MIN.w, MAX.w))
+        this.x = Math.round(x + (w - this.w) * s)
+      }
+      if (side.includes('n')) {
+        this.h = Math.round(clamp(h - dy, MIN.h, MAX.h))
+        this.y = Math.round(y + (h - this.h) * s)
+      }
+    })
+  }
+
+  // ---- Links and images ----
+
+  private editLink() {
+    this.linkInput.value = this.editor.getAttributes('link').href ?? ''
+    this.linkbar.hidden = false
+    this.linkInput.focus()
+    this.linkInput.select()
+  }
+
+  private applyLink(value: string) {
+    this.linkbar.hidden = true
+    const c = this.editor.chain().focus().extendMarkRange('link')
+    if (!value) return void c.unsetLink().run()
+    const href = /^(https?:|mailto:)/i.test(value) ? value : `https://${value}`
+    if (this.editor.state.selection.empty && !this.editor.isActive('link')) {
+      c.insertContent({ type: 'text', text: value, marks: [{ type: 'link', attrs: { href } }] }).run()
+    } else c.setLink({ href }).run()
+  }
+
+  private pickImage() {
+    const input = el('input', '', { type: 'file', accept: 'image/*', multiple: true })
+    input.onchange = () => void insertImages(this.editor, [...(input.files ?? [])], this.hooks)
+    input.click()
+  }
+
+  private async storeImages(files: Blob[]): Promise<string[]> {
+    const done = await Promise.allSettled(files.map(storeImage))
+    if (done.some((r) => r.status === 'rejected')) this.say('That image could not be added')
+    return done.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+  }
+
+  /** Images pasted inside formatted text arrive embedded. Moves them into the image store. */
+  private async extractImages() {
+    const embedded = new Set<string>()
+    this.editor.state.doc.descendants((n) => {
+      if (n.type.name === 'image' && /^(data|blob):/.test(n.attrs.src)) embedded.add(n.attrs.src)
+    })
+    for (const src of embedded) {
+      const blob = await fetch(src).then((r) => r.blob()).catch(() => null)
+      const [url] = blob ? await this.storeImages([blob]) : []
+      if (this.editor.isDestroyed) return
+      const tr = this.editor.state.tr.setMeta('addToHistory', false)
+      this.editor.state.doc.descendants((n, pos) => {
+        if (n.type.name !== 'image' || n.attrs.src !== src) return
+        if (url) tr.setNodeMarkup(tr.mapping.map(pos), null, { ...n.attrs, src: url })
+        else tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + n.nodeSize))
+      })
+      this.editor.view.dispatch(tr)
+    }
+  }
+
+  private async copyMarkdown() {
+    const title = this.title.value.trim()
+    await navigator.clipboard.writeText((title ? `# ${title}\n\n` : '') + this.editor.getMarkdown())
+    this.say('Copied as markdown')
+  }
+
+  // ---- Saving ----
+
+  private changed() {
+    this.dirty = true
+    clearTimeout(this.contentTimer)
+    this.contentTimer = window.setTimeout(() => void this.flush(), 400)
+  }
+
+  /** Writes unsaved text. Saves of one note run one after another, so none can overtake. */
+  flush(): Promise<void> {
+    clearTimeout(this.contentTimer)
+    this.saving = this.saving.then(async () => {
+      if (!this.dirty) return
+      await this.extractImages()
+      if (this.editor.isDestroyed) return
+      this.dirty = false
+      const content = {
+        title: this.title.value,
+        doc: JSON.stringify(this.editor.getJSON()),
+        markdown: this.editor.getMarkdown(),
+        text: this.editor.getText({ blockSeparator: '\n' }),
+      }
+      try {
+        this.updatedAt = await invoke<number>('save_content', { id: this.id, content })
+        this.showInfo()
+      } catch (e) {
+        this.say(`Not saved, retrying: ${e}`)
+        this.dirty = true
+        clearTimeout(this.contentTimer)
+        this.contentTimer = window.setTimeout(() => void this.flush(), 3000)
+      }
+    })
+    return this.saving
+  }
+
+  private layoutChanged() {
+    clearTimeout(this.layoutTimer)
+    this.layoutTimer = window.setTimeout(() => void this.saveLayout(), 250)
+  }
+
+  async saveLayout() {
+    clearTimeout(this.layoutTimer)
+    const { bg, fg, x, y, w, h, z } = this
+    await invoke('save_layout', { id: this.id, layout: { bg, fg, x, y, w, h, z } }).catch((e) => this.say(String(e)))
+  }
+
+  private async close() {
+    await this.flush()
+    await this.saveLayout()
+    await invoke('set_open', { id: this.id, open: false })
+  }
+
+  async remove() {
+    if (!notes.delete(this.id)) return
+    this.root.remove()
+    updateRegion()
+    await this.flush()
+    clearTimeout(this.layoutTimer)
+    this.editor.destroy()
+  }
+}
+
+/** Cascades new notes down from the top right of the primary monitor. */
+function freeSpot(w: number) {
+  const s = devicePixelRatio
+  const m = areas.monitors[0] ?? { x: 0, y: 0, w: 1200, h: 800 }
+  const spot = { x: Math.round(m.x + m.w - (w + 40) * s), y: Math.round(m.y + 40 * s) }
+  const step = Math.round(32 * s)
+  const taken = () => [...notes.values()].some((n) => Math.abs(n.x - spot.x) < step / 2 && Math.abs(n.y - spot.y) < step / 2)
+  for (let i = 0; i < 12 && taken(); i++) {
+    spot.x -= step
+    spot.y += step
+  }
+  return spot
+}
+
+function show(d: NoteData, focus: boolean): Note {
+  let note = notes.get(d.id)
+  if (note) note.flash()
+  else {
+    note = new Note(d)
+    notes.set(d.id, note)
+    updateRegion()
+  }
+  if (focus) {
+    note.raise()
+    note.editor.commands.focus('end')
+  }
+  return note
+}
+
+async function newNote(bg: string) {
+  show(await invoke<NoteData>('create_note', { bg }), true)
+}
+
+const WELCOME = `Notes sit on the desktop, **behind** every app.
+
+- [x] Drag the top bar to move, any edge to resize
+- [ ] Paste some markdown, it renders as you paste
+- [ ] Type \`# \`, \`- \`, \`1. \`, \`[ ] \` or \`---\` to format
+
+Closing a note keeps it. Delete it from the **notes manager** (the tray icon, or the three lines above).
+
+| Shortcut | Does |
+| --- | --- |
+| Ctrl+K | Link |
+| Ctrl+click | Open link |
+`
+
+async function start() {
+  await Promise.all([
+    listen<{ note: NoteData; focus: boolean }>('note-show', (e) => void show(e.payload.note, e.payload.focus)),
+    listen<number>('note-hide', (e) => void notes.get(e.payload)?.remove()),
+    listen<Areas>('areas', (e) => {
+      areas = e.payload
+      lastRegion = ''
+      for (const n of notes.values()) n.place()
+    }),
+    listen<boolean>('flush', async (e) => {
+      await Promise.allSettled([...notes.values()].flatMap((n) => [n.flush(), n.saveLayout()]))
+      if (e.payload) await invoke('quit')
+    }),
+  ])
+  const boot = await invoke<{ notes: NoteData[]; areas: Areas; firstRun: boolean }>('bootstrap')
+  areas = boot.areas
+  for (const n of boot.notes) show(n, false)
+  if (boot.firstRun) {
+    const note = show({ ...(await invoke<NoteData>('create_note', { bg: 'lemon' })), title: 'Welcome', w: 340, h: 430 }, false)
+    insertMarkdown(note.editor, WELCOME)
+  }
+}
+
+// The browser engine's own shortcuts (reload, print, find) make no sense on a note.
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase()
+  if (['f3', 'f5', 'f7'].includes(k) || (e.ctrlKey && !e.altKey && ['r', 'p', 'f', 'g', 'j', 's', 'o'].includes(k))) {
+    e.preventDefault()
+  }
+}, true)
+addEventListener('contextmenu', (e) => {
+  if (!(e.target as HTMLElement).closest('.tiptap, input')) e.preventDefault()
+})
+// A file dropped beside the text must not replace the page.
+addEventListener('dragover', (e) => e.preventDefault())
+addEventListener('drop', (e) => e.preventDefault())
+
+void start()

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Event access for the two app windows",
+  "windows": ["surface", "manager"],
+  "permissions": ["core:event:default"]
+}

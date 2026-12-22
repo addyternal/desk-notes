@@ -1,0 +1,19 @@
+# Desk Notes
+
+Sticky notes that sit on the Windows desktop, behind every app, with no taskbar button.
+Tauri 2 (Rust), WebView2, SQLite, TipTap/ProseMirror.
+
+    npm install
+    npm run tauri dev      # run from source
+    npm test               # editor and markdown tests
+    cargo test --manifest-path src-tauri/Cargo.toml   # storage tests
+    npm run tauri build    # installer in src-tauri/target/release/bundle/nsis
+
+## How it works
+
+- All notes are drawn in **one** transparent window (`src-tauri/src/win.rs`). Its window
+  region covers only the notes, so clicks elsewhere reach the desktop. It is owned by the
+  desktop window and always restacks itself to the bottom.
+- Content is stored as editor JSON (exact), plus markdown and plain text copies, in
+  `%APPDATA%\com.desknotes.app\notes.db`. Images are in the same file.
+- Set `DESKNOTES_DATA_DIR` to run against another folder. Autostart is then left alone.

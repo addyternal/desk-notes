@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Notes manager</title>
+    <link rel="stylesheet" href="/src/manager.css" />
+  </head>
+  <body>
+    <header>
+      <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" autofocus />
+      <button id="new" class="primary">New note</button>
+    </header>
+    <nav>
+      <button id="tab-notes" aria-pressed="true">Notes</button>
+      <button id="tab-trash" aria-pressed="false">Trash</button>
+    </nav>
+    <main id="list"></main>
+    <footer>
+      <label><input id="autostart" type="checkbox" /> Start with Windows</label>
+      <span id="status" role="status"></span>
+      <button id="folder" class="quiet">Open data folder</button>
+    </footer>
+    <script type="module" src="/src/manager.ts"></script>
+  </body>
+</html>
