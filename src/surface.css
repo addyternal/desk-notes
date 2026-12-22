@@ -113,5 +113,7 @@ button, input { font: inherit; color: inherit; }
 .grip { position: absolute; }
 .grip.n { inset: 0 8px auto; height: 4px; cursor: ns-resize; } .grip.s { inset: auto 8px 0; height: 5px; cursor: ns-resize; }
 .grip.w { inset: 8px auto 8px 0; width: 5px; cursor: ew-resize; } .grip.e { inset: 8px 0 8px auto; width: 4px; cursor: ew-resize; }
-.grip.nw, .grip.se { width: 9px; height: 9px; cursor: nwse-resize; } .grip.ne, .grip.sw { width: 9px; height: 9px; cursor: nesw-resize; }
-.grip.nw { left: 0; top: 0; } .grip.ne { right: 0; top: 0; } .grip.sw { left: 0; bottom: 0; } .grip.se { right: 0; bottom: 0; width: 13px; height: 13px; }
+/* Corners reach well inside, because the rounding cuts off their outer part. */
+.grip.nw, .grip.sw { width: 14px; height: 14px; } .grip.ne { width: 12px; height: 12px; } .grip.se { width: 20px; height: 20px; }
+.grip.nw, .grip.se { cursor: nwse-resize; } .grip.ne, .grip.sw { cursor: nesw-resize; }
+.grip.nw { left: 0; top: 0; } .grip.ne { right: 0; top: 0; } .grip.sw { left: 0; bottom: 0; } .grip.se { right: 0; bottom: 0; }
