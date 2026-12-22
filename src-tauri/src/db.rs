@@ -263,6 +263,17 @@ impl Db {
             .optional()
     }
 
+    pub fn flag(&self, key: &str, default: bool) -> Result<bool> {
+        let v: Option<String> =
+            self.0.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()?;
+        Ok(v.map_or(default, |v| v == "1"))
+    }
+
+    pub fn set_flag(&self, key: &str, on: bool) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO settings VALUES (?1,?2)", params![key, if on { "1" } else { "0" }])?;
+        Ok(())
+    }
+
     /// True the first time it is asked about `key`, false ever after.
     pub fn first_time(&self, key: &str) -> Result<bool> {
         Ok(self.0.execute("INSERT OR IGNORE INTO settings VALUES (?1,'1')", [key])? == 1)
@@ -336,6 +347,16 @@ mod tests {
         assert_eq!(d.next_reminder().unwrap(), Some(300));
         d.set_reminder(a, None).unwrap();
         assert!(!d.get(a).unwrap().unwrap().ringing);
+    }
+
+    #[test]
+    fn flags_keep_their_value() {
+        let d = db();
+        assert!(d.flag("grid", true).unwrap());
+        d.set_flag("grid", false).unwrap();
+        assert!(!d.flag("grid", true).unwrap());
+        d.set_flag("grid", true).unwrap();
+        assert!(d.flag("grid", false).unwrap());
     }
 
     #[test]

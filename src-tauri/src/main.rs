@@ -40,6 +40,7 @@ struct Boot {
     notes: Vec<Note>,
     areas: win::Areas,
     first_run: bool,
+    grid: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -60,6 +61,7 @@ fn bootstrap(store: State<Store>) -> Res<Boot> {
         notes: store.with(|d| d.open_notes())?,
         areas: win::areas(),
         first_run: store.with(|d| d.first_time("welcomed"))?,
+        grid: store.with(|d| d.flag("grid", true))?,
     })
 }
 
@@ -129,6 +131,17 @@ fn purge_note(app: AppHandle, store: State<Store>, id: i64) -> Res<()> {
     store.with(|d| d.purge(id))?;
     changed(&app);
     Ok(())
+}
+
+#[tauri::command(async)]
+fn get_grid(store: State<Store>) -> Res<bool> {
+    store.with(|d| d.flag("grid", true))
+}
+
+#[tauri::command(async)]
+fn set_grid(app: AppHandle, store: State<Store>, on: bool) -> Res<()> {
+    store.with(|d| d.set_flag("grid", on))?;
+    app.emit_to("surface", "grid", on).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -251,8 +264,8 @@ fn show_manager(app: &AppHandle) {
         }
         let _ = WebviewWindowBuilder::new(&app, "manager", WebviewUrl::App("manager.html".into()))
             .title("Notes manager")
-            .inner_size(620.0, 620.0)
-            .min_inner_size(440.0, 360.0)
+            .inner_size(680.0, 620.0)
+            .min_inner_size(600.0, 360.0)
             .center()
             .skip_taskbar(true)
             .minimizable(false)
@@ -350,7 +363,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bootstrap, create_note, new_note, save_content, save_layout, set_open, trash_note, restore_note,
             purge_note, list_notes, save_image, set_region, open_link, open_data_folder, get_autostart,
-            set_autostart, set_reminder, wallpaper, wallpaper_image, export_notes, open_manager, manager_ready, quit
+            set_autostart, get_grid, set_grid, set_reminder, wallpaper, wallpaper_image, export_notes, open_manager, manager_ready, quit
         ])
         .setup(move |app| {
             let testing = test_dir.is_some();

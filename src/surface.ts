@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { Editor } from '@tiptap/core'
 import { createEditor, type Hooks, insertImages, insertMarkdown, LIMIT } from './editor'
+import { CELL, GAP, snapPosition, snapSize } from './grid'
 import { icons } from './icons'
 import { storeImage } from './images'
 import { refreshGlass } from './glass'
@@ -20,11 +21,14 @@ interface Areas { origin: [number, number]; monitors: Rect[] }
 const MIN = { w: 260, h: 180 }
 const MAX = { w: 640, h: 720 }
 const SHADOW = 13
+/** How much of the top bar always stays on screen. */
+const HANDLE = { w: 80, h: 34 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi))
 
 const notes = new Map<number, Note>()
 let areas: Areas = { origin: [0, 0], monitors: [] }
 let topZ = 0
+let grid = true
 const desk = document.getElementById('desk')!
 
 // ---- Which parts of the desktop the notes occupy ----
@@ -362,17 +366,39 @@ class Note {
 
   // ---- Placement ----
 
-  /** Draws the note at its position, brought back into view if its monitor is gone. */
-  place() {
+  /** The monitor the top bar is on, or the nearest one. */
+  private monitor(): Rect | undefined {
     const s = devicePixelRatio
     const cx = this.x + (this.w * s) / 2
     const cy = this.y + 14 * s
-    const away = (m: Rect) =>
-      Math.hypot(cx - clamp(cx, m.x, m.x + m.w), cy - clamp(cy, m.y, m.y + m.h))
-    const m = [...areas.monitors].sort((a, b) => away(a) - away(b))[0]
+    const away = (m: Rect) => Math.hypot(cx - clamp(cx, m.x, m.x + m.w), cy - clamp(cy, m.y, m.y + m.h))
+    return [...areas.monitors].sort((a, b) => away(a) - away(b))[0]
+  }
+
+  /** Lines the note up with the grid of its monitor. `side` is the edge being resized. */
+  private snap(side = '') {
+    const m = this.monitor()
+    if (!m) return
+    const s = devicePixelRatio
+    // The edge that is not being dragged is already where it belongs.
+    const right = this.x + this.w * s
+    const bottom = this.y + this.h * s
+    if (/[ew]/.test(side)) this.w = snapSize(this.w, MIN.w, MAX.w)
+    if (/[ns]/.test(side)) this.h = snapSize(this.h, MIN.h, MAX.h)
+    if (side.includes('w')) this.x = Math.round(right - this.w * s)
+    if (side.includes('n')) this.y = Math.round(bottom - this.h * s)
+    if (side) return
+    this.x = Math.round(m.x + snapPosition((this.x - m.x) / s, HANDLE.w - this.w, m.w / s - HANDLE.w) * s)
+    this.y = Math.round(m.y + snapPosition((this.y - m.y) / s, 0, m.h / s - HANDLE.h) * s)
+  }
+
+  /** Draws the note at its position, brought back into view if its monitor is gone. */
+  place() {
+    const s = devicePixelRatio
+    const m = this.monitor()
     if (m) {
-      this.x = Math.round(clamp(this.x, m.x - (this.w - 80) * s, m.x + m.w - 80 * s))
-      this.y = Math.round(clamp(this.y, m.y, m.y + m.h - 34 * s))
+      this.x = Math.round(clamp(this.x, m.x - (this.w - HANDLE.w) * s, m.x + m.w - HANDLE.w * s))
+      this.y = Math.round(clamp(this.y, m.y, m.y + m.h - HANDLE.h * s))
     }
     this.draw()
   }
@@ -398,7 +424,7 @@ class Note {
   }
 
   /** Runs a pointer gesture with the whole surface unlocked, so the note is never cut off. */
-  private gesture(e: PointerEvent, move: (dx: number, dy: number) => void, tap?: () => void) {
+  private gesture(e: PointerEvent, move: (dx: number, dy: number) => void, side = '', tap?: () => void) {
     if (e.button !== 0) return
     const target = e.currentTarget as HTMLElement
     const { screenX, screenY, pointerId } = e
@@ -412,6 +438,9 @@ class Note {
         moving = true
       }
       move(dx, dy)
+      const snapping = grid && !ev.altKey // Alt places a note freely
+      desk.classList.toggle('grid', snapping)
+      if (snapping) this.snap(side)
       this.draw()
     }
     const end = () => {
@@ -419,6 +448,7 @@ class Note {
       target.removeEventListener('pointerup', end)
       target.removeEventListener('pointercancel', end)
       moving = false
+      desk.classList.remove('grid')
       if (started) {
         this.place()
         this.layoutChanged()
@@ -443,6 +473,7 @@ class Note {
         this.x = Math.round(x + dx * s)
         this.y = Math.round(y + dy * s)
       },
+      '',
       () => e.target === this.title && this.title.focus(),
     )
   }
@@ -463,7 +494,7 @@ class Note {
         this.h = Math.round(clamp(h - dy, MIN.h, MAX.h))
         this.y = Math.round(y + (h - this.h) * s)
       }
-    })
+    }, side)
   }
 
   // ---- Links and images ----
@@ -642,6 +673,7 @@ async function start() {
     listen<{ note: NoteData; focus: boolean }>('note-show', (e) => void show(e.payload.note, e.payload.focus)),
     listen<number>('note-hide', (e) => void notes.get(e.payload)?.remove()),
     listen<Reminder & { id: number }>('note-reminder', (e) => notes.get(e.payload.id)?.showReminder(e.payload)),
+    listen<boolean>('grid', (e) => void (grid = e.payload)),
     listen('wallpaper', () => void refreshGlass(areas.origin)),
     listen<Areas>('areas', (e) => {
       areas = e.payload
@@ -654,7 +686,10 @@ async function start() {
       if (e.payload) await invoke('quit')
     }),
   ])
-  const boot = await invoke<{ notes: NoteData[]; areas: Areas; firstRun: boolean }>('bootstrap')
+  const boot = await invoke<{ notes: NoteData[]; areas: Areas; firstRun: boolean; grid: boolean }>('bootstrap')
+  grid = boot.grid
+  desk.style.setProperty('--cell', `${CELL}px`)
+  desk.style.setProperty('--gap', `${GAP}px`)
   areas = boot.areas
   // Notes wait for the glass, so they never appear without it. Not for long, though.
   await Promise.race([refreshGlass(areas.origin).catch(console.warn), new Promise((r) => setTimeout(r, 1500))])

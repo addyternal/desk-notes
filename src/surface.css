@@ -7,6 +7,11 @@ html, body {
 }
 /* clip, not hidden: a caret below the screen edge must not scroll all notes away. */
 #desk { position: absolute; inset: 0; overflow: clip; }
+/* Dots on the grid corners, only while a note is being moved. */
+#desk.grid {
+  background: radial-gradient(circle, rgb(255 255 255 / 0.55) 1px, rgb(0 0 0 / 0.25) 1.6px, transparent 2px)
+    calc(var(--gap) - var(--cell) / 2) calc(var(--gap) - var(--cell) / 2) / var(--cell) var(--cell);
+}
 button, input { font: inherit; color: inherit; }
 
 .note {

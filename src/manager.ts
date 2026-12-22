@@ -109,11 +109,14 @@ autostart.onchange = async () => {
     status.textContent = String(e)
   }
 }
+const grid = $<HTMLInputElement>('grid')
+grid.onchange = () => void run('set_grid', { on: grid.checked })
+const readGrid = async () => (grid.checked = await invoke<boolean>('get_grid'))
 const readAutostart = async () => (autostart.checked = await invoke<boolean>('get_autostart'))
 // Task Manager can change it while this window is in the background.
 addEventListener('focus', () => void readAutostart())
 addEventListener('contextmenu', (e) => e.target !== search && e.preventDefault())
 
 await listen('notes-changed', () => void refresh())
-await Promise.allSettled([refresh(), readAutostart()])
+await Promise.allSettled([refresh(), readAutostart(), readGrid()])
 await invoke('manager_ready')

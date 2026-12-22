@@ -20,5 +20,7 @@ Tauri 2 (Rust), WebView2, SQLite, TipTap/ProseMirror.
   shows its piece of it.
 - Reminders ring as Windows notifications (`src-tauri/src/reminders.rs`), because notes
   never come to the front.
+- Notes snap to a 24px grid with even gaps (`src/grid.ts`). Hold Alt to place one freely, or
+  turn it off in the notes manager.
 - "Export as markdown" in the notes manager writes one `.md` per note plus an `images` folder.
 - Set `DESKNOTES_DATA_DIR` to run against another folder. Autostart is then left alone.
