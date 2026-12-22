@@ -12,6 +12,9 @@ html, body {
   background: radial-gradient(circle, rgb(255 255 255 / 0.55) 1px, rgb(0 0 0 / 0.25) 1.6px, transparent 2px)
     calc(var(--gap) - var(--cell) / 2) calc(var(--gap) - var(--cell) / 2) / var(--cell) var(--cell);
 }
+#desk.settling :is(.note, .glass) { transition: transform 0.22s ease-out; }
+#desk.settling .note { transition: transform 0.22s ease-out, width 0.22s ease-out, height 0.22s ease-out; }
+@media (prefers-reduced-motion: reduce) { #desk.settling * { transition: none !important; } }
 button, input { font: inherit; color: inherit; }
 
 .note {
@@ -24,7 +27,7 @@ button, input { font: inherit; color: inherit; }
   --dim: color-mix(in srgb, var(--fg) 78%, var(--bg));
 }
 /* The frosted wallpaper, held still while the note moves over it. */
-.glass { position: absolute; left: 0; top: 0; z-index: -2; background: var(--wall) 0 0 / 100% 100%; pointer-events: none; }
+.glass { position: absolute; left: 0; top: 0; z-index: -2; background: var(--bg) var(--wall, none) 0 0 / 100% 100%; pointer-events: none; }
 /* Tint, and light catching the rim. */
 .note::before {
   content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;

@@ -111,6 +111,18 @@ autostart.onchange = async () => {
 }
 const grid = $<HTMLInputElement>('grid')
 grid.onchange = () => void run('set_grid', { on: grid.checked })
+const tidy = $<HTMLButtonElement>('tidy')
+let undoTimer = 0
+function offerUndo(on: boolean) {
+  clearTimeout(undoTimer)
+  tidy.textContent = on ? 'Undo tidy up' : 'Tidy up'
+  if (on) undoTimer = window.setTimeout(() => offerUndo(false), 15_000)
+}
+tidy.onclick = () => {
+  const undo = tidy.textContent !== 'Tidy up'
+  void run('tidy_notes', { undo })
+  offerUndo(!undo)
+}
 const readGrid = async () => (grid.checked = await invoke<boolean>('get_grid'))
 const readAutostart = async () => (autostart.checked = await invoke<boolean>('get_autostart'))
 // Task Manager can change it while this window is in the background.
@@ -118,5 +130,12 @@ addEventListener('focus', () => void readAutostart())
 addEventListener('contextmenu', (e) => e.target !== search && e.preventDefault())
 
 await listen('notes-changed', () => void refresh())
+await listen<boolean>('grid', (e) => (grid.checked = e.payload))
+await listen('manager-show', async () => {
+  search.value = ''
+  await Promise.allSettled([refresh(), readAutostart()])
+  await invoke('manager_reveal')
+  search.focus()
+})
 await Promise.allSettled([refresh(), readAutostart(), readGrid()])
-await invoke('manager_ready')
+await invoke('manager_loaded')

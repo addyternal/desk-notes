@@ -2,6 +2,8 @@
 
 mod db;
 mod export;
+mod manager;
+mod preview;
 mod reminders;
 mod wallpaper;
 mod win;
@@ -14,10 +16,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::http::{Response, StatusCode};
 use tauri::ipc::{InvokeBody, Request};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+/// "Snap to grid" in the tray menu.
+struct GridItem(CheckMenuItem<tauri::Wry>);
 
 struct Store {
     db: Mutex<Db>,
@@ -49,20 +53,48 @@ struct Show {
     focus: bool,
 }
 
-fn changed(app: &AppHandle) {
-    let _ = app.emit_to("manager", "notes-changed", ());
-}
+use manager::changed;
 
 // `(async)` moves a command off the UI thread, so disk writes never delay typing.
 
-#[tauri::command(async)]
-fn bootstrap(store: State<Store>) -> Res<Boot> {
+fn boot(app: &AppHandle) -> Res<Boot> {
+    let store = app.state::<Store>();
     Ok(Boot {
         notes: store.with(|d| d.open_notes())?,
         areas: win::areas(),
         first_run: store.with(|d| d.first_time("welcomed"))?,
         grid: store.with(|d| d.flag("grid", true))?,
     })
+}
+
+/// The notes are on screen. Everything that can wait starts here, out of their way.
+/// Returns the open notes again, in case one was added while the page was loading.
+#[tauri::command(async)]
+fn surface_ready(app: AppHandle, window: WebviewWindow, store: State<Store>) -> Res<Vec<Note>> {
+    preview::hide(&window);
+    manager::notes_shown(&app);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            reminders::register_app(&app.state::<Store>().dir);
+            reminders::start(&app);
+            if test_dir().is_none() && !cfg!(debug_assertions) {
+                match app.state::<Store>().with(|d| d.first_time("autostart_offered")) {
+                    Ok(true) => drop(win::set_autostart(true)),
+                    _ => win::refresh_autostart_path(),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            manager::prepare(&app);
+        });
+    });
+    store.with(|d| d.open_notes())
+}
+
+#[tauri::command(async)]
+fn take_preview(window: WebviewWindow, store: State<Store>) {
+    preview::take(&window, &store.dir);
 }
 
 #[tauri::command(async)]
@@ -141,7 +173,18 @@ fn get_grid(store: State<Store>) -> Res<bool> {
 #[tauri::command(async)]
 fn set_grid(app: AppHandle, store: State<Store>, on: bool) -> Res<()> {
     store.with(|d| d.set_flag("grid", on))?;
+    // Two switches, one in the tray and one in the manager, that must agree.
+    if let Some(item) = app.try_state::<GridItem>() {
+        let _ = item.0.set_checked(on);
+    }
+    let _ = app.emit_to("manager", "grid", on);
     app.emit_to("surface", "grid", on).map_err(|e| e.to_string())
+}
+
+/// Arranges the open notes, or puts them back where they were before the last time.
+#[tauri::command(async)]
+fn tidy_notes(app: AppHandle, undo: bool) -> Res<()> {
+    app.emit_to("surface", "tidy", undo).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -227,13 +270,17 @@ fn set_autostart(on: bool) -> Res<bool> {
 
 #[tauri::command(async)]
 fn open_manager(app: AppHandle) {
-    show_manager(&app);
+    manager::show(&app);
 }
 
-#[tauri::command]
-fn manager_ready(window: WebviewWindow) {
-    let _ = window.show();
-    let _ = window.set_focus();
+#[tauri::command(async)]
+fn manager_loaded(app: AppHandle) {
+    manager::loaded(&app);
+}
+
+#[tauri::command(async)]
+fn manager_reveal(app: AppHandle) {
+    manager::reveal(&app);
 }
 
 #[tauri::command]
@@ -247,34 +294,24 @@ fn request_quit(app: &AppHandle) {
     let _ = app.emit_to("surface", "flush", true);
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(3000));
         quit(app);
     });
 }
 
-// Windows must not be created inside an event handler on Windows, hence the threads.
+fn test_dir() -> Option<PathBuf> {
+    // Set only by the end-to-end check: a throwaway data folder, and no autostart entry.
+    std::env::var_os("DESKNOTES_DATA_DIR").map(PathBuf::from)
+}
 
-fn show_manager(app: &AppHandle) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        if let Some(w) = app.get_webview_window("manager") {
-            let _ = w.show();
-            let _ = w.set_focus();
-            return;
-        }
-        let _ = WebviewWindowBuilder::new(&app, "manager", WebviewUrl::App("manager.html".into()))
-            .title("Notes manager")
-            .inner_size(680.0, 620.0)
-            .min_inner_size(600.0, 360.0)
-            .center()
-            .skip_taskbar(true)
-            .minimizable(false)
-            .visible(false)
-            .transparent(true)
-            .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
-            .on_navigation(is_app_url)
-            .build();
-    });
+type Builder<'a> = WebviewWindowBuilder<'a, tauri::Wry, AppHandle>;
+
+/// A test copy needs its own browser profile to run beside the real app.
+fn with_profile(b: Builder) -> Builder {
+    match test_dir() {
+        Some(d) => b.data_directory(d.join("webview")),
+        None => b,
+    }
 }
 
 fn is_app_url(url: &tauri::Url) -> bool {
@@ -282,8 +319,12 @@ fn is_app_url(url: &tauri::Url) -> bool {
 }
 
 fn show_surface(app: &AppHandle) -> tauri::Result<()> {
+    // The notes travel with the page, which saves it from having to ask for them.
+    let boot = boot(app).and_then(|b| serde_json::to_string(&b).map_err(|e| e.to_string()));
+    let boot = boot.unwrap_or_else(|e| format!("{{\"error\":{}}}", serde_json::Value::from(e)));
     let w = WebviewWindowBuilder::new(app, "surface", WebviewUrl::App("index.html".into()))
         .title("Desk Notes")
+        .initialization_script(format!("window.__BOOT = {boot}"))
         .transparent(true)
         .decorations(false)
         .shadow(false)
@@ -295,8 +336,8 @@ fn show_surface(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         // Off, so that images dropped on a note reach the editor.
         .disable_drag_drop_handler()
-        .on_navigation(is_app_url)
-        .build()?;
+        .on_navigation(is_app_url);
+    let w = with_profile(w).build()?;
     let app = app.clone();
     w.clone().run_on_main_thread(move || {
         if let Ok(hwnd) = w.hwnd() {
@@ -307,11 +348,17 @@ fn show_surface(app: &AppHandle) -> tauri::Result<()> {
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
+    let on = app.state::<Store>().with(|d| d.flag("grid", true)).unwrap_or(true);
+    let grid = CheckMenuItem::with_id(app, "grid", "Snap to grid", true, on, None::<&str>)?;
+    app.manage(GridItem(grid.clone()));
     let menu = Menu::with_items(
         app,
         &[
             &item("new", "New note")?,
             &item("manager", "Notes manager")?,
+            &PredefinedMenuItem::separator(app)?,
+            &grid,
+            &item("tidy", "Tidy up notes")?,
             &PredefinedMenuItem::separator(app)?,
             &item("quit", "Quit")?,
         ],
@@ -326,13 +373,21 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let app = app.clone();
                 std::thread::spawn(move || create_and_show(&app));
             }
-            "manager" => show_manager(app),
+            "manager" => manager::show(app),
+            "grid" => {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let on = app.state::<GridItem>().0.is_checked().unwrap_or(true);
+                    set_grid(app.clone(), app.state(), on)
+                });
+            }
+            "tidy" => drop(tidy_notes(app.clone(), false)),
             "quit" => request_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                show_manager(tray.app_handle());
+                manager::show(tray.app_handle());
             }
         })
         .build(app)?;
@@ -340,11 +395,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    // Set only by the end-to-end check: a throwaway data folder, and no autostart entry.
-    let test_dir = std::env::var_os("DESKNOTES_DATA_DIR").map(PathBuf::from);
+    let test_dir = test_dir();
     let mut builder = tauri::Builder::default();
     if test_dir.is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_manager(app)));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| manager::show(app)));
     }
     let app = builder
         .register_uri_scheme_protocol("noteimg", |ctx, req| {
@@ -361,40 +415,44 @@ fn main() {
             .expect("static response parts are valid")
         })
         .invoke_handler(tauri::generate_handler![
-            bootstrap, create_note, new_note, save_content, save_layout, set_open, trash_note, restore_note,
+            surface_ready, take_preview, create_note, new_note, save_content, save_layout, set_open, trash_note, restore_note,
             purge_note, list_notes, save_image, set_region, open_link, open_data_folder, get_autostart,
-            set_autostart, get_grid, set_grid, set_reminder, wallpaper, wallpaper_image, export_notes, open_manager, manager_ready, quit
+            set_autostart, get_grid, set_grid, tidy_notes, set_reminder, wallpaper, wallpaper_image, export_notes, open_manager, manager_loaded, manager_reveal, quit
         ])
         .setup(move |app| {
-            let testing = test_dir.is_some();
             let dir = match test_dir {
                 Some(d) => d,
                 None => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&dir)?;
+            preview::show(&dir);
             let db = Db::open(&dir.join("notes.db"))?;
             db.collect_images()?;
-            if !testing && !cfg!(debug_assertions) {
-                if db.first_time("autostart_offered")? {
-                    let _ = win::set_autostart(true);
-                } else {
-                    win::refresh_autostart_path();
-                }
-            }
-            reminders::register_app(&dir);
             app.manage(Store { db: Mutex::new(db), dir });
             app.manage(reminders::Bell::default());
+            app.manage(manager::NotesManager::default());
             show_surface(app.handle())?;
-            reminders::start(app.handle());
             build_tray(app.handle())?;
+            // Should the notes page ever fail to load, the manager must still open.
+            let app = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(20));
+                manager::notes_shown(&app);
+                if let Some(w) = app.get_webview_window("surface") {
+                    preview::hide(&w);
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("Desk Notes could not start");
 
     app.run(|app, event| match event {
-        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } if label == "surface" => {
+        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } => {
             api.prevent_close();
+            if label == "manager" {
+                manager::hide(app);
+            }
         }
         // Explorer owns the surface, so an Explorer crash can take it down. Bring it back.
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. }

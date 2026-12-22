@@ -10,7 +10,23 @@ interface Wallpaper {
 // the wallpaper. So the wallpaper is blurred once, small, and every note shows its piece.
 const SCALE = 1 / 8
 let stamp = ''
-let url = ''
+const CACHE = 'glass'
+
+function use(image: string) {
+  document.documentElement.style.setProperty('--wall', `url("${image}")`)
+}
+
+/** Shows the glass made last time, at once. `refreshGlass` then checks it is still right. */
+export function restoreGlass() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CACHE) ?? 'null')
+    if (saved?.size !== `${innerWidth}x${innerHeight}`) return
+    stamp = saved.stamp
+    use(saved.image)
+  } catch {
+    localStorage.removeItem(CACHE)
+  }
+}
 
 function draw(g: OffscreenCanvasRenderingContext2D, img: ImageBitmap, r: Rect, position: number) {
   const contain = Math.min(r.w / img.width, r.h / img.height)
@@ -64,14 +80,13 @@ export async function refreshGlass(origin: [number, number], force = false) {
   }
   for (const img of images.values()) img.close()
 
-  const soft = new OffscreenCanvas(w, h)
+  const soft = Object.assign(document.createElement('canvas'), { width: w, height: h })
   const s = soft.getContext('2d')!
   s.drawImage(sharp, 0, 0) // under the blur, which fades out at the edges
   s.filter = 'blur(4px) saturate(1.5)'
   s.drawImage(sharp, 0, 0)
-  const old = url
-  url = URL.createObjectURL(await soft.convertToBlob())
-  document.documentElement.style.setProperty('--wall', `url("${url}")`)
+  const image = soft.toDataURL('image/webp', 0.85)
+  use(image)
   stamp = wall.stamp
-  if (old) setTimeout(() => URL.revokeObjectURL(old), 1000)
+  localStorage.setItem(CACHE, JSON.stringify({ stamp, image, size: `${innerWidth}x${innerHeight}` }))
 }

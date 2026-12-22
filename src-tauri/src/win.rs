@@ -62,27 +62,25 @@ pub fn areas() -> Areas {
     Areas { origin, monitors }
 }
 
-fn fit_to_desktop(hwnd: HWND) {
+/// Position and size of the surface, in physical pixels.
+pub fn surface_rect() -> (i32, i32, i32, i32) {
     let a = areas();
     let right = a.monitors.iter().map(|m| m.x + m.w).max().unwrap_or(800);
     let bottom = a.monitors.iter().map(|m| m.y + m.h).max().unwrap_or(600);
+    // One pixel short, so Windows never mistakes the surface for a full-screen app
+    // (which would switch on Do Not Disturb) when the taskbar is set to auto-hide.
+    (a.origin.0, a.origin.1, right - a.origin.0, bottom - a.origin.1 - 1)
+}
+
+fn fit_to_desktop(hwnd: HWND) {
+    let (x, y, w, h) = surface_rect();
     unsafe {
-        // One pixel short, so Windows never mistakes the surface for a full-screen app
-        // (which would switch on Do Not Disturb) when the taskbar is set to auto-hide.
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_BOTTOM),
-            a.origin.0,
-            a.origin.1,
-            right - a.origin.0,
-            bottom - a.origin.1 - 1,
-            SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), x, y, w, h, SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
 /// Being owned by the desktop window keeps the surface visible through "Show desktop".
-fn attach_to_desktop(hwnd: HWND) {
+pub fn attach_to_desktop(hwnd: HWND) {
     unsafe {
         if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) {
             SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, progman.0 as isize);

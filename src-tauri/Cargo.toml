@@ -16,6 +16,7 @@ rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 rfd = "0.18.0"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 windows = { version = "0.62", features = [
   "Data_Xml_Dom",
   "Foundation",

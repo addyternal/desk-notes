@@ -5,8 +5,9 @@ import { createEditor, type Hooks, insertImages, insertMarkdown, LIMIT } from '.
 import { CELL, GAP, snapPosition, snapSize } from './grid'
 import { icons } from './icons'
 import { storeImage } from './images'
-import { refreshGlass } from './glass'
+import { refreshGlass, restoreGlass } from './glass'
 import { inputValue, presets } from './reminders'
+import { tidy } from './tidy'
 import { FONT_COLOR_KEYS, fontColor, GLASS, glass, glassKey, typeface, TYPEFACES, when, whenShort } from './themes'
 
 interface NoteData {
@@ -16,6 +17,8 @@ interface NoteData {
 }
 type Reminder = Pick<NoteData, 'remindAt' | 'ringing'>
 interface Rect { x: number; y: number; w: number; h: number }
+interface Boot { notes: NoteData[]; areas: Areas; firstRun: boolean; grid: boolean; error?: string }
+interface Spot { x: number; y: number; w: number; h: number }
 interface Areas { origin: [number, number]; monitors: Rect[] }
 
 const MIN = { w: 260, h: 180 }
@@ -31,6 +34,12 @@ let topZ = 0
 let grid = true
 const desk = document.getElementById('desk')!
 
+/** The next frame, or soon anyway: frames may pause while other windows cover the desktop. */
+const nextFrame = () => new Promise<void>((done) => {
+  requestAnimationFrame(() => done())
+  setTimeout(done, 100)
+})
+
 // ---- Which parts of the desktop the notes occupy ----
 
 let moving = false
@@ -40,7 +49,7 @@ let lastRegion = ''
 function updateRegion() {
   if (regionQueued) return
   regionQueued = true
-  requestAnimationFrame(() => {
+  void nextFrame().then(() => {
     regionQueued = false
     const s = devicePixelRatio
     const rects = moving
@@ -52,10 +61,24 @@ function updateRegion() {
           h: Math.ceil((n.h + SHADOW * 2) * s),
         }))
     const key = JSON.stringify(rects)
+    if (rects) previewSoon()
     if (key === lastRegion) return
     lastRegion = key
     void invoke('set_region', { rects })
   })
+}
+
+// ---- Picture for the next start ----
+
+let previewTimer = 0
+
+/** Has the notes photographed once they have been left alone for a moment. */
+function previewSoon() {
+  clearTimeout(previewTimer)
+  previewTimer = window.setTimeout(() => {
+    // Not with a caret and toolbar in view. Leaving the note comes back here.
+    if (!document.hasFocus() && !moving) void invoke('take_preview')
+  }, 2000)
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', props: object = {}): HTMLElementTagNameMap[K] {
@@ -133,6 +156,7 @@ class Note {
     this.build()
     this.showReminder(d)
     this.paint()
+    if (d.x === null && grid) this.align()
     this.place()
     this.showInfo()
     desk.append(this.root)
@@ -392,6 +416,25 @@ class Note {
     this.y = Math.round(m.y + snapPosition((this.y - m.y) / s, 0, m.h / s - HANDLE.h) * s)
   }
 
+  /** Brings size and position onto the grid. */
+  align() {
+    this.snap('se')
+    this.snap()
+  }
+
+  /** The monitor it is on, and where on that monitor, in CSS pixels. */
+  spot() {
+    const m = this.monitor() ?? { x: 0, y: 0, w: innerWidth, h: innerHeight }
+    const s = devicePixelRatio
+    return { m, box: { x: (this.x - m.x) / s, y: (this.y - m.y) / s, w: this.w, h: this.h } }
+  }
+
+  moveTo(to: Partial<Spot>) {
+    Object.assign(this, to)
+    this.place()
+    this.layoutChanged()
+  }
+
   /** Draws the note at its position, brought back into view if its monitor is gone. */
   place() {
     const s = devicePixelRatio
@@ -577,6 +620,7 @@ class Note {
         text: this.editor.getText({ blockSeparator: '\n' }),
       }
       try {
+        previewSoon()
         this.updatedAt = await invoke<number>('save_content', { id: this.id, content })
         this.showInfo()
       } catch (e) {
@@ -590,6 +634,7 @@ class Note {
   }
 
   private layoutChanged() {
+    previewSoon()
     clearTimeout(this.layoutTimer)
     this.layoutTimer = window.setTimeout(() => void this.saveLayout(), 250)
   }
@@ -668,12 +713,66 @@ Closing a note keeps it. Delete it from the **notes manager** (the tray icon, or
 | Ctrl+click | Open link |
 `
 
+// ---- Grid ----
+
+let settleTimer = 0
+
+/** Moves several notes at once, gliding, with the grid visible while they do. */
+function settle(change: () => void) {
+  clearTimeout(settleTimer)
+  moving = true
+  desk.classList.add('settling', 'grid')
+  updateRegion()
+  // One frame later, so the notes are uncovered before they set off.
+  void nextFrame().then(nextFrame).then(change)
+  settleTimer = window.setTimeout(() => {
+    moving = false
+    desk.classList.remove('settling', 'grid')
+    updateRegion()
+  }, 900)
+}
+
+function setGrid(on: boolean) {
+  grid = on
+  if (on) settle(() => notes.forEach((n) => { n.align(); n.moveTo({}) }))
+}
+
+let before: Map<number, Spot> | null = null
+
+function tidyUp(undo: boolean) {
+  if (undo) {
+    const old = before
+    before = null
+    if (old) settle(() => old.forEach((spot, id) => notes.get(id)?.moveTo(spot)))
+    return
+  }
+  before = new Map([...notes.values()].map((n) => [n.id, { x: n.x, y: n.y, w: n.w, h: n.h }]))
+  settle(() => {
+    const groups = new Map<string, { m: Rect; boxes: Map<Spot, Note> }>()
+    for (const n of notes.values()) {
+      n.align()
+      const { m, box } = n.spot()
+      const key = `${m.x},${m.y}`
+      const group = groups.get(key) ?? { m, boxes: new Map<Spot, Note>() }
+      groups.set(key, group)
+      group.boxes.set(box, n)
+    }
+    const s = devicePixelRatio
+    for (const { m, boxes } of groups.values()) {
+      for (const [box, to] of tidy([...boxes.keys()], m.w / s, m.h / s)) {
+        boxes.get(box)!.moveTo({ x: Math.round(m.x + to.x * s), y: Math.round(m.y + to.y * s) })
+      }
+    }
+  })
+}
+
 async function start() {
-  await Promise.all([
+  const listening = Promise.all([
     listen<{ note: NoteData; focus: boolean }>('note-show', (e) => void show(e.payload.note, e.payload.focus)),
     listen<number>('note-hide', (e) => void notes.get(e.payload)?.remove()),
     listen<Reminder & { id: number }>('note-reminder', (e) => notes.get(e.payload.id)?.showReminder(e.payload)),
-    listen<boolean>('grid', (e) => void (grid = e.payload)),
+    listen<boolean>('grid', (e) => setGrid(e.payload)),
+    listen<boolean>('tidy', (e) => tidyUp(e.payload)),
     listen('wallpaper', () => void refreshGlass(areas.origin)),
     listen<Areas>('areas', (e) => {
       areas = e.payload
@@ -683,23 +782,36 @@ async function start() {
     }),
     listen<boolean>('flush', async (e) => {
       await Promise.allSettled([...notes.values()].flatMap((n) => [n.flush(), n.saveLayout()]))
-      if (e.payload) await invoke('quit')
+      if (!e.payload) return
+      // The picture for the next start must show the notes as they are now.
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await nextFrame()
+      await invoke('take_preview').catch(console.warn)
+      await invoke('quit')
     }),
   ])
-  const boot = await invoke<{ notes: NoteData[]; areas: Areas; firstRun: boolean; grid: boolean }>('bootstrap')
+  const boot = (window as unknown as { __BOOT: Boot }).__BOOT
+  if (boot.error) throw new Error(boot.error)
   grid = boot.grid
+  areas = boot.areas
   desk.style.setProperty('--cell', `${CELL}px`)
   desk.style.setProperty('--gap', `${GAP}px`)
-  areas = boot.areas
-  // Notes wait for the glass, so they never appear without it. Not for long, though.
-  await Promise.race([refreshGlass(areas.origin).catch(console.warn), new Promise((r) => setTimeout(r, 1500))])
-  // A slideshow does not always announce its next picture.
-  setInterval(() => void refreshGlass(areas.origin), 60_000)
+  // Notes first. Whatever they do not need to appear comes after them.
+  restoreGlass()
   for (const n of boot.notes) show(n, false)
   if (boot.firstRun) {
     const note = show({ ...(await invoke<NoteData>('create_note', { bg: 'smoke' })), title: 'Welcome', w: 350, h: 470 }, false)
     insertMarkdown(note.editor, WELCOME)
   }
+  await listening
+  await nextFrame()
+  await new Promise((r) => setTimeout(r))
+  performance.mark('notes-shown')
+  for (const n of await invoke<NoteData[]>('surface_ready')) if (!notes.has(n.id)) show(n, false)
+  await refreshGlass(areas.origin).catch(console.warn)
+  previewSoon()
+  // A slideshow does not always announce its next picture.
+  setInterval(() => void refreshGlass(areas.origin), 60_000)
 }
 
 // The browser engine's own shortcuts (reload, print, find) make no sense on a note.
@@ -709,6 +821,7 @@ addEventListener('keydown', (e) => {
     e.preventDefault()
   }
 }, true)
+addEventListener('blur', previewSoon)
 addEventListener('contextmenu', (e) => {
   if (!(e.target as HTMLElement).closest('.tiptap, input')) e.preventDefault()
 })
