@@ -5,6 +5,7 @@
 //! real desktop.
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter};
 use windows::core::{w, BOOL, PCWSTR};
@@ -14,12 +15,15 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, RGN_OR,
 };
 use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 const WM_RELAYOUT: u32 = WM_APP + 77;
+const RESTACK_TIMER: usize = 78;
+static SURFACE: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct Rect {
@@ -88,6 +92,67 @@ pub fn attach_to_desktop(hwnd: HWND) {
     }
 }
 
+/// The desktop itself: the visible Progman or WorkerW window nearest the top.
+unsafe fn is_desktop(hwnd: HWND) -> bool {
+    let mut name = [0u16; 16];
+    let n = GetClassNameW(hwnd, &mut name) as usize;
+    let name = String::from_utf16_lossy(&name[..n]);
+    (name == "Progman" || name == "WorkerW") && IsWindowVisible(hwnd).as_bool()
+}
+
+unsafe fn is_topmost(hwnd: HWND) -> bool {
+    GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
+}
+
+/// What to insert `surface` after, so that it lands directly above the desktop.
+/// Normally that is the bottom of the stack, but Win+D raises the desktop over the
+/// other windows, and the bottom is then hidden behind it.
+unsafe fn place_above_desktop(surface: HWND, is_desktop: unsafe fn(HWND) -> bool) -> HWND {
+    let mut above = HWND_TOP;
+    let mut next = GetWindow(surface, GW_HWNDFIRST).ok();
+    // Bounded, as the stack can change while it is being walked.
+    for _ in 0..5000 {
+        let Some(h) = next else { break };
+        if h != surface {
+            if is_desktop(h) {
+                // Only a topmost window can be above a topmost desktop. It stops being
+                // topmost by itself once it is placed after an ordinary window again.
+                return if is_topmost(h) { HWND_TOPMOST } else { above };
+            }
+            above = h;
+        }
+        next = GetWindow(h, GW_HWNDNEXT).ok();
+    }
+    HWND_BOTTOM
+}
+
+unsafe fn restack(pos: &mut WINDOWPOS, is_desktop: unsafe fn(HWND) -> bool) {
+    let place = place_above_desktop(pos.hwnd, is_desktop);
+    if place != HWND_TOPMOST {
+        pos.hwndInsertAfter = place;
+        pos.flags &= !SWP_NOZORDER;
+    } else if pos.hwndInsertAfter != HWND_TOPMOST {
+        // Windows does not accept a switch to topmost here, only in the call itself:
+        // stay put, touch_order does it.
+        pos.flags |= SWP_NOZORDER;
+    }
+    // The desktop owns the surface and would otherwise be moved along with it.
+    pos.flags |= SWP_NOOWNERZORDER;
+}
+
+/// Another window came to the front, which may mean the desktop was raised or lowered.
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let surface = HWND(SURFACE.load(Ordering::Relaxed) as *mut _);
+    touch_order(surface, is_desktop);
+    // Once more when Windows has finished rearranging.
+    SetTimer(Some(surface), RESTACK_TIMER, 300, None);
+}
+
+unsafe fn touch_order(surface: HWND, is_desktop: unsafe fn(HWND) -> bool) {
+    let place = place_above_desktop(surface, is_desktop);
+    let _ = SetWindowPos(surface, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 unsafe extern "system" fn surface_proc(
     hwnd: HWND,
     msg: u32,
@@ -97,11 +162,14 @@ unsafe extern "system" fn surface_proc(
     _data: usize,
 ) -> LRESULT {
     match msg {
-        // The whole "never on top" guarantee: any attempt to restack goes to the bottom.
+        // The whole "never on top" guarantee: any attempt to restack ends directly above the desktop.
         WM_WINDOWPOSCHANGING => {
-            let pos = &mut *(lp.0 as *mut WINDOWPOS);
-            pos.hwndInsertAfter = HWND_BOTTOM;
-            pos.flags &= !SWP_NOZORDER;
+            restack(&mut *(lp.0 as *mut WINDOWPOS), is_desktop);
+        }
+        WM_TIMER if wp.0 == RESTACK_TIMER => {
+            let _ = KillTimer(Some(hwnd), RESTACK_TIMER);
+            touch_order(hwnd, is_desktop);
+            return LRESULT(0);
         }
         // A window with a region gets the classic frame painted along its edges. There is
         // no frame here: the page fills the window.
@@ -158,6 +226,10 @@ pub fn make_surface(app: &AppHandle, hwnd: HWND) {
         set_region(hwnd, &[]);
         fit_to_desktop(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SURFACE.store(hwnd.0 as isize, Ordering::Relaxed);
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT,
+        );
     }
 }
 
@@ -238,6 +310,142 @@ pub fn refresh_autostart_path() {
         let current = String::from_utf16_lossy(&units);
         if current.trim_end_matches('\0') != autostart_command() && autostart_enabled() {
             let _ = set_autostart(true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn title(h: HWND) -> String {
+        let mut b = [0u16; 32];
+        let n = GetWindowTextW(h, &mut b) as usize;
+        String::from_utf16_lossy(&b[..n])
+    }
+    unsafe fn fake_desktop(h: HWND) -> bool {
+        title(h) == "t-desktop"
+    }
+    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, old: usize) -> LRESULT {
+        if m == WM_WINDOWPOSCHANGING {
+            let pos = &mut *(l.0 as *mut WINDOWPOS);
+            if old == 1 {
+                pos.hwndInsertAfter = HWND_BOTTOM;
+                pos.flags &= !SWP_NOZORDER;
+            } else {
+                restack(pos, fake_desktop);
+            }
+        }
+        DefSubclassProc(h, m, w, l)
+    }
+    unsafe fn window(name: PCWSTR, owner: Option<HWND>) -> HWND {
+        // Far off screen and never activated.
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), name, WS_POPUP | WS_VISIBLE,
+            -30000, -30000, 5, 5, owner, None, None, None,
+        )
+        .unwrap()
+    }
+    unsafe fn order(of: HWND) -> Vec<String> {
+        let mut v = Vec::new();
+        let mut next = GetWindow(of, GW_HWNDFIRST).ok();
+        while let Some(h) = next {
+            let t = title(h);
+            if t.starts_with("t-") {
+                v.push(t);
+            }
+            next = GetWindow(h, GW_HWNDNEXT).ok();
+        }
+        v
+    }
+    unsafe fn put(h: HWND, after: HWND) {
+        SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+    }
+
+    /// A window with its own thread and message loop, as Explorer's desktop has.
+    fn desktop_thread() -> (HWND, std::sync::mpsc::Sender<Box<dyn FnOnce(HWND) + Send>>, std::thread::JoinHandle<()>) {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce(HWND) + Send>>();
+        let (made, wait) = std::sync::mpsc::channel::<isize>();
+        let t = std::thread::spawn(move || unsafe {
+            let h = window(w!("t-desktop"), None);
+            made.send(h.0 as isize).unwrap();
+            loop {
+                pump();
+                match rx.try_recv() {
+                    Ok(job) => job(h),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    _ => std::thread::sleep(std::time::Duration::from_millis(1)),
+                }
+            }
+            let _ = DestroyWindow(h);
+        });
+        (HWND(wait.recv().unwrap() as *mut _), tx, t)
+    }
+    unsafe fn pump() {
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&m);
+        }
+    }
+    unsafe fn settle() {
+        for _ in 0..40 {
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    unsafe fn scenario(old: usize, raise: HWND, flags: SET_WINDOW_POS_FLAGS) -> [Vec<String>; 3] {
+        let (desktop, tx, t) = desktop_thread();
+        let run = |after: HWND, flags: SET_WINDOW_POS_FLAGS| {
+            let after = after.0 as isize;
+            tx.send(Box::new(move |h| {
+                let _ = SetWindowPos(h, Some(HWND(after as *mut _)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | flags);
+            })).unwrap();
+            settle();
+        };
+        let app = window(w!("t-app"), None);
+        let notes = window(w!("t-notes"), Some(desktop));
+        let _ = SetWindowSubclass(notes, Some(proc), 1, old);
+        let fix = || if old == 0 { touch_order(notes, fake_desktop); settle() };
+        run(HWND_BOTTOM, flags);
+        fix();
+        run(raise, flags);
+        fix();
+        let raised = order(notes);
+        // A click on a note tries to bring it to the front.
+        put(notes, HWND_TOP);
+        settle();
+        let touched = order(notes);
+        if raise == HWND_TOPMOST {
+            run(HWND_NOTOPMOST, flags);
+        }
+        run(HWND_BOTTOM, flags);
+        put(app, HWND_TOP);
+        fix();
+        let lowered = order(notes);
+        assert!(old == 1 || !is_topmost(notes));
+        let _ = DestroyWindow(notes);
+        let _ = DestroyWindow(app);
+        drop(tx);
+        t.join().unwrap();
+        [raised, touched, lowered]
+    }
+
+    #[test]
+    fn notes_stay_directly_above_the_desktop() {
+        unsafe {
+            let mut bad = 0;
+            for raise in [HWND_TOP, HWND_TOPMOST] {
+                // Not covered: SWP_NOOWNERZORDER, which moves the desktop without its notes.
+                for flags in [SET_WINDOW_POS_FLAGS(0), SWP_NOSENDCHANGING, SWP_ASYNCWINDOWPOS] {
+                    let old = scenario(1, raise, flags);
+                    let new = scenario(0, raise, flags);
+                    let up = ["t-notes", "t-desktop", "t-app"];
+                    let ok = new[0] == up && new[1] == up && new[2] == ["t-app", "t-notes", "t-desktop"];
+                    bad += !ok as i32;
+                    println!("CASE raise={} flags={:x} ok={ok}\n   old {old:?}\n   new {new:?}", raise.0 as isize, flags.0);
+                }
+            }
+            assert_eq!(bad, 0);
         }
     }
 }

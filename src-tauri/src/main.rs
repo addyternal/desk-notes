@@ -324,6 +324,8 @@ fn show_surface(app: &AppHandle) -> tauri::Result<()> {
     let boot = boot.unwrap_or_else(|e| format!("{{\"error\":{}}}", serde_json::Value::from(e)));
     let w = WebviewWindowBuilder::new(app, "surface", WebviewUrl::App("index.html".into()))
         .title("Desk Notes")
+        // Without this Windows keeps a white image behind the page, and can show it.
+        .no_redirection_bitmap(true)
         .initialization_script(format!("window.__BOOT = {boot}"))
         .transparent(true)
         .decorations(false)
