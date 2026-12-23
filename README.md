@@ -1,30 +1,74 @@
 # Desk Notes
 
-Sticky notes that sit on the Windows desktop, behind every app, with no taskbar button.
-Tauri 2 (Rust), WebView2, SQLite, TipTap/ProseMirror.
+[![Release](https://github.com/addyternal/sticky-notes/actions/workflows/release.yml/badge.svg)](https://github.com/addyternal/sticky-notes/actions/workflows/release.yml)
+[![Tests](https://github.com/addyternal/sticky-notes/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/addyternal/sticky-notes/actions/workflows/test.yml)
+[![Build](https://github.com/addyternal/sticky-notes/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/addyternal/sticky-notes/actions/workflows/build.yml)
+[![Version](https://img.shields.io/github/v/release/addyternal/sticky-notes?label=version)](https://github.com/addyternal/sticky-notes/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/addyternal/sticky-notes/total)](https://github.com/addyternal/sticky-notes/releases)
+[![License](https://img.shields.io/github/license/addyternal/sticky-notes)](LICENSE)
 
-    npm install
-    npm run tauri dev      # run from source
-    npm test               # editor and markdown tests
-    cargo test --manifest-path src-tauri/Cargo.toml   # storage tests
-    npm run tauri build    # installer in src-tauri/target/release/bundle/nsis
+Sticky notes that live on the Windows desktop: always behind your apps, never on the taskbar.
 
-## How it works
+## Features
 
-- All notes are drawn in **one** transparent window (`src-tauri/src/win.rs`). Its window
-  region covers only the notes, so clicks elsewhere reach the desktop. It is owned by the
-  desktop window and always restacks itself to the bottom.
-- Content is stored as editor JSON (exact), plus markdown and plain text copies, in
-  `%APPDATA%\com.desknotes.app\notes.db`. Images are in the same file.
-- The glass is the desktop wallpaper, blurred once at 1/8 size (`src/glass.ts`); each note
-  shows its piece of it.
-- `startup.png` next to the database is a picture of the notes. It is shown while the browser
-  engine starts (`src-tauri/src/preview.rs`).
-- Reminders ring as Windows notifications (`src-tauri/src/reminders.rs`), because notes
-  never come to the front.
-- Notes snap to a 24px grid with even gaps (`src/grid.ts`). Hold Alt to place one freely, or
-  turn it off in the tray menu or the notes manager. "Tidy up" arranges all open notes.
-- The notes manager is one window, built in the background after start and then only shown and
-  hidden (`src-tauri/src/manager.rs`).
-- "Export as markdown" in the notes manager writes one `.md` per note plus an `images` folder.
-- Set `DESKNOTES_DATA_DIR` to run against another folder. Autostart is then left alone.
+- **Part of the desktop.** Notes stay behind every window, and stay visible after Win+D.
+- **Markdown as you type or paste.** Headings, bold, italic, underline, links, lists,
+  checklists, tables, images and dividers. Up to 10,000 characters per note.
+- **Glass look** taken from your wallpaper, with colour and font presets.
+- **Grid and Tidy up.** Notes snap to a grid; one click arranges them in columns.
+- **Reminders** as Windows notifications.
+- **Notes manager.** Closing a note keeps it; reopen or delete it in the manager.
+- **Export** all notes as markdown files.
+- **Local only.** Notes are kept in a SQLite file on your PC. There is no account and no sync.
+
+## Download
+
+Get the latest version from the [Releases page](https://github.com/addyternal/sticky-notes/releases/latest):
+
+| File | Use it for |
+| --- | --- |
+| `Desk-Notes-<version>-setup.exe` | Installing for your Windows account |
+| `Desk-Notes-<version>-portable.exe` | Running without installing |
+| `SHA256SUMS.txt` | Checking that a download is intact |
+
+Requires 64-bit Windows 10 or 11 with the
+[WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which
+Windows 11 includes.
+
+The files are not code-signed, so Windows SmartScreen may warn about an unknown publisher
+the first time. To compare a download with `SHA256SUMS.txt`:
+
+```powershell
+Get-FileHash .\Desk-Notes-*.exe
+```
+
+## Using it
+
+- Drag the top of a note to move it and any edge to resize it. Hold <kbd>Alt</kbd> to ignore the grid.
+- <kbd>Ctrl</kbd>+<kbd>K</kbd> adds a link; <kbd>Ctrl</kbd>+click opens one.
+- The ☰ button on a note, or the tray icon, opens the notes manager.
+- Snap to grid, Tidy up and Quit are in the tray menu.
+
+Notes are stored in `%APPDATA%\com.desknotes.app\notes.db`. To back them up, quit the app and
+copy that folder.
+
+## Build from source
+
+You need [Node.js](https://nodejs.org) 22 or newer, [Rust](https://rustup.rs) stable, and the
+[Tauri prerequisites for Windows](https://v2.tauri.app/start/prerequisites/#windows).
+
+```powershell
+npm ci
+npm run tauri dev
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers tests, release builds and how the app works inside.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+## License
+
+[MIT](LICENSE). The bundled fonts (Figtree, Newsreader, JetBrains Mono and Kalam) are under the
+[SIL Open Font License 1.1](https://openfontlicense.org).

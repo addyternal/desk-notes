@@ -2,6 +2,12 @@
   "name": "desk-notes",
   "private": true,
   "version": "0.1.0",
+  "description": "Sticky notes that live on the Windows desktop",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/addyternal/sticky-notes.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "desk-notes"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "rfd",
  "rusqlite",
