@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug
 
-Open an [issue](https://github.com/addyternal/sticky-notes/issues) with:
+Open an [issue](https://github.com/addyternal/desk-notes/issues) with:
 
 - what you did, what you expected and what happened
 - the app version and your Windows version (run `winver`)

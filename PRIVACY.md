@@ -54,7 +54,7 @@ It is intended to comply with the privacy laws that apply to it.
 ## Changes and contact
 
 If the app starts to handle information differently, this page will be updated first. Earlier
-versions are in the [history of this file](https://github.com/addyternal/sticky-notes/commits/main/PRIVACY.md).
+versions are in the [history of this file](https://github.com/addyternal/desk-notes/commits/main/PRIVACY.md).
 
-For questions, open an [issue](https://github.com/addyternal/sticky-notes/issues). Issues are
+For questions, open an [issue](https://github.com/addyternal/desk-notes/issues). Issues are
 public, so leave out personal information.

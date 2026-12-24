@@ -1,11 +1,11 @@
 # Desk Notes
 
-[![Release](https://github.com/addyternal/sticky-notes/actions/workflows/release.yml/badge.svg)](https://github.com/addyternal/sticky-notes/actions/workflows/release.yml)
-[![Tests](https://github.com/addyternal/sticky-notes/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/addyternal/sticky-notes/actions/workflows/test.yml)
-[![Build](https://github.com/addyternal/sticky-notes/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/addyternal/sticky-notes/actions/workflows/build.yml)
-[![Version](https://img.shields.io/github/v/release/addyternal/sticky-notes?label=version)](https://github.com/addyternal/sticky-notes/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/addyternal/sticky-notes/total)](https://github.com/addyternal/sticky-notes/releases)
-[![License](https://img.shields.io/github/license/addyternal/sticky-notes)](LICENSE)
+[![Release](https://github.com/addyternal/desk-notes/actions/workflows/release.yml/badge.svg)](https://github.com/addyternal/desk-notes/actions/workflows/release.yml)
+[![Tests](https://github.com/addyternal/desk-notes/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/addyternal/desk-notes/actions/workflows/test.yml)
+[![Build](https://github.com/addyternal/desk-notes/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/addyternal/desk-notes/actions/workflows/build.yml)
+[![Version](https://img.shields.io/github/v/release/addyternal/desk-notes?label=version)](https://github.com/addyternal/desk-notes/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/addyternal/desk-notes/total)](https://github.com/addyternal/desk-notes/releases)
+[![License](https://img.shields.io/github/license/addyternal/desk-notes)](LICENSE)
 
 Sticky notes that live on the Windows desktop: always behind your apps, never on the taskbar.
 
@@ -23,7 +23,7 @@ Sticky notes that live on the Windows desktop: always behind your apps, never on
 
 ## Download
 
-Get the latest version from the [Releases page](https://github.com/addyternal/sticky-notes/releases/latest):
+Get the latest version from the [Releases page](https://github.com/addyternal/desk-notes/releases/latest):
 
 | File | Use it for |
 | --- | --- |
