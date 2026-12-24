@@ -1,7 +1,7 @@
 //! Rings reminders. Notes never come to the front, so a Windows notification does.
 
 use crate::db::{now, Note};
-use crate::{changed, win, Res, Show, Store};
+use crate::{changed, msix, win, Res, Show, Store};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,7 +14,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 use windows::Win32::UI::Shell::{IShellDispatch, Shell};
-use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier};
 
 const APP_ID: PCWSTR = w!("com.desknotes.app");
 const APP_KEY: PCWSTR = w!(r"Software\Classes\AppUserModelId\com.desknotes.app");
@@ -47,8 +47,7 @@ pub fn set(app: &AppHandle, id: i64, at: Option<i64>) -> Res<()> {
     app.state::<Store>().with(|d| d.set_reminder(id, at))?;
     let bell = app.state::<Bell>();
     if let Some(toast) = bell.shown.lock().unwrap().remove(&id) {
-        let _ = ToastNotificationManager::CreateToastNotifierWithId(&unsafe { APP_ID.to_hstring() })
-            .and_then(|n| n.Hide(&toast));
+        let _ = notifier().and_then(|n| n.Hide(&toast));
     }
     let _ = app.emit_to("surface", "note-reminder", Changed { id, remind_at: at, ringing: false });
     changed(app);
@@ -114,6 +113,13 @@ fn escape(s: &str) -> String {
         .collect()
 }
 
+fn notifier() -> windows::core::Result<ToastNotifier> {
+    if msix::packaged() {
+        return ToastNotificationManager::CreateToastNotifier();
+    }
+    ToastNotificationManager::CreateToastNotifierWithId(&unsafe { APP_ID.to_hstring() })
+}
+
 fn toast(app: &AppHandle, id: i64, title: &str, text: &str) -> windows::core::Result<ToastNotification> {
     let xml = XmlDocument::new()?;
     // The "reminder" scenario keeps it on screen until the user answers.
@@ -131,8 +137,14 @@ fn toast(app: &AppHandle, id: i64, title: &str, text: &str) -> windows::core::Re
         std::thread::spawn(move || answer(&app, id, &choice));
         Ok(())
     }))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&unsafe { APP_ID.to_hstring() })?.Show(&toast)?;
+    notifier()?.Show(&toast)?;
     Ok(toast)
+}
+
+/// Windows starts the Store version again for each answer, with the answer as its argument.
+/// The running app has already been told, so that second start means nothing.
+pub fn is_answer(args: &[String]) -> bool {
+    matches!(args.get(1).map(String::as_str), Some("show" | "snooze" | "done"))
 }
 
 fn answer(app: &AppHandle, id: i64, choice: &str) {
@@ -160,6 +172,9 @@ fn answer(app: &AppHandle, id: i64, choice: &str) {
 
 /// Windows drops notifications from apps it does not know. This introduces a plain exe.
 pub fn register_app(dir: &Path) {
+    if msix::packaged() {
+        return;
+    }
     let icon = dir.join("icon.png");
     let _ = std::fs::write(&icon, include_bytes!("../icons/128x128.png"));
     for (name, value) in [(w!("DisplayName"), "Desk Notes"), (w!("IconUri"), &icon.to_string_lossy())] {
@@ -174,6 +189,13 @@ pub fn register_app(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tells_an_answer_from_a_normal_start() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::is_answer(&args(&["desk-notes.exe", "snooze"])));
+        assert!(!super::is_answer(&args(&["desk-notes.exe"])));
+    }
+
     #[test]
     fn note_text_cannot_break_the_notification() {
         assert_eq!(super::escape("a<b> & \"c\"\u{0}\u{b}"), "a&lt;b&gt; &amp; &quot;c&quot;");

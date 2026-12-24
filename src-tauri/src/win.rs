@@ -4,6 +4,7 @@
 //! work area. A window region limits it to the notes, so clicks anywhere else reach the
 //! real desktop.
 
+use crate::msix;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
@@ -282,12 +283,18 @@ fn read_value(key: PCWSTR, flags: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
 }
 
 pub fn autostart_enabled() -> bool {
+    if msix::packaged() {
+        return msix::autostart_enabled();
+    }
     // Task Manager's Startup tab turns an entry off by writing an odd first byte here.
     let blocked = read_value(APPROVED, RRF_RT_REG_BINARY).and_then(|v| v.first().copied()).is_some_and(|b| b & 1 == 1);
     read_value(RUN, RRF_RT_REG_SZ).is_some() && !blocked
 }
 
 pub fn set_autostart(on: bool) -> Result<(), String> {
+    if msix::packaged() {
+        return msix::set_autostart(on);
+    }
     unsafe {
         let r = if on {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, VALUE);
@@ -304,6 +311,9 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 
 /// Repoints an existing entry when the app has been moved or reinstalled elsewhere.
 pub fn refresh_autostart_path() {
+    if msix::packaged() {
+        return;
+    }
     if let Some(v) = read_value(RUN, RRF_RT_REG_SZ) {
         let v: Vec<u8> = v;
         let units: Vec<u16> = v.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();

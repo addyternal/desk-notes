@@ -91,3 +91,13 @@ and dragging stay free of lag.
 
 The version is kept in `package.json`; the workflow changes it, so don't edit it by hand.
 If `main` is protected, allow GitHub Actions to push to it.
+
+### Microsoft Store
+
+```powershell
+powershell -ExecutionPolicy Bypass -File store\build.ps1
+```
+
+This makes `src-tauri/target/msix/Desk-Notes-<version>.msix` from `store/AppxManifest.xml`. It needs
+the Windows SDK. Upload it unsigned in Partner Center: the Store signs it. Every upload needs a
+new version. `src-tauri/src/msix.rs` holds what works differently in the Store version.

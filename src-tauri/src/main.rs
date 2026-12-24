@@ -3,6 +3,7 @@
 mod db;
 mod export;
 mod manager;
+mod msix;
 mod preview;
 mod reminders;
 mod wallpaper;
@@ -398,9 +399,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 fn main() {
     let test_dir = test_dir();
+    let test_dir_unset = test_dir.is_none();
     let mut builder = tauri::Builder::default();
     if test_dir.is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| manager::show(app)));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !reminders::is_answer(&args) {
+                manager::show(app);
+            }
+        }));
     }
     let app = builder
         .register_uri_scheme_protocol("noteimg", |ctx, req| {
@@ -424,9 +430,13 @@ fn main() {
         .setup(move |app| {
             let dir = match test_dir {
                 Some(d) => d,
+                None if msix::packaged() => msix::data_dir()?,
                 None => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&dir)?;
+            if test_dir_unset && msix::packaged() {
+                msix::import_notes(&app.path().app_data_dir()?, &dir)?;
+            }
             preview::show(&dir);
             let db = Db::open(&dir.join("notes.db"))?;
             db.collect_images()?;

@@ -64,6 +64,30 @@ npm run tauri dev
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers tests, release builds and how the app works inside.
 
+## Privacy
+
+This program will not transfer any information to other networked systems unless specifically
+requested by the user or the person installing or operating it. It has no account, telemetry
+or update check, and your notes stay on your PC. It uses the network only in these cases:
+
+- A note with an image from the web loads that image from its website, which can see your IP
+  address. Images you add from your PC or a screenshot are stored locally.
+- <kbd>Ctrl</kbd>+click on a link opens it in your browser.
+- The installer downloads the WebView2 runtime from Microsoft if it is missing.
+
+The [privacy policy](PRIVACY.md) has the details.
+
+## Code signing policy
+
+Releases are not signed yet. We plan to apply to the [SignPath Foundation](https://signpath.org),
+which provides free code signing for open source projects.
+
+- **Committer, reviewer and approver:** [@addyternal](https://github.com/addyternal)
+- Release files are built from this repository by
+  [GitHub Actions](.github/workflows/release.yml), never on a personal computer.
+- Changes from other contributors are reviewed before they are merged.
+- Once signing is in place, every release will be approved by hand before it is signed.
+
 ## Contributing
 
 Bug reports and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
